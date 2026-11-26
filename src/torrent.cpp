@@ -6815,6 +6815,17 @@ namespace {
 			return;
 		}
 
+		// WebRTC peers don't pass through incoming_connection(), attach_peer()
+		// or add_peer(), so the IP filter has to be applied here
+		if (m_apply_ip_filter && m_ip_filter
+			&& m_ip_filter->access(endpoint.address()) & ip_filter::blocked)
+		{
+			if (alerts().should_post<peer_blocked_alert>())
+				alerts().emplace_alert<peer_blocked_alert>(
+					get_handle(), endpoint, peer_blocked_alert::ip_filter);
+			return;
+		}
+
 		need_peer_list();
 		torrent_state st = get_peer_list_state();
 		if(torrent_peer* peerinfo = m_peer_list->add_rtc_peer(endpoint, peer_source_flags_t{}, {}, &st))
@@ -7754,8 +7765,13 @@ namespace {
 		return ret;
 	}
 
-	void torrent::enable_all_trackers()
+	void torrent::on_listen_sockets_changed()
 	{
+		// announce_with_tracker() only refreshes the trackers it reaches.
+		// Endpoints of closed listen sockets left on the others would make
+		// update_tracker_timer() schedule announces that are never sent
+		for (aux::announce_entry& ae : m_trackers)
+			refresh_endpoint_list(m_ses, is_ssl_torrent(), bool(m_complete_sent), ae);
 		m_trackers.enable_all();
 	}
 
@@ -10307,7 +10323,7 @@ namespace {
 	}
 
 	// the higher seed rank, the more important to seed
-	int torrent::seed_rank(aux::session_settings const& s) const
+	int torrent::seed_rank(aux::session_settings const& s, time_point32 const now) const
 	{
 		TORRENT_ASSERT(is_single_thread());
 		enum flags
@@ -10325,7 +10341,6 @@ namespace {
 
 		int ret = 0;
 
-		time_point32 const now = aux::time_now32();
 		seconds32 const act_time = active_time(now);
 		seconds32 const fin_time = finished_time(now);
 		seconds32 const download_time = act_time - fin_time;
@@ -10941,18 +10956,19 @@ namespace {
 						// only stop at a higher tier once this one has a
 						// working tracker, the same as announce_with_tracker()
 						if (!announce_to_all_tiers && state.found_working)
-							break;
+							continue;
 						state.found_working = false;
 					}
 					state.tier = t.tier;
 					if (a.fails >= t.fail_limit && t.fail_limit != 0) continue;
 					if (!a.updating && a.next_announce != time_point32::min())
 					{
-						// defensive: announce_with_tracker() always
-						// advances next_announce for trackers it would
-						// actually contact, so a leftover min() means
-						// something filtered this tracker upstream. Don't let
-						// it snap the timer to "now" and re-fire endlessly.
+						// min() means either an endpoint that has not been
+						// announced on yet (e.g. created for a new listen
+						// socket) or a tracker announce_with_tracker()
+						// filtered out. The latter would never advance
+						// next_announce, so letting min() snap the timer to
+						// "now" would re-fire it endlessly.
 						time_point32 const next_tracker_announce = std::max(a.next_announce, a.min_announce);
 						if (next_tracker_announce < next_announce)
 							next_announce = next_tracker_announce;
@@ -12866,7 +12882,7 @@ namespace {
 		st->list_seeds = m_peer_list ? m_peer_list->num_seeds() : 0;
 		st->connect_candidates = m_peer_list ? m_peer_list->num_connect_candidates() : 0;
 		TORRENT_ASSERT(st->connect_candidates >= 0);
-		st->seed_rank = seed_rank(settings());
+		st->seed_rank = seed_rank(settings(), now);
 
 		st->all_time_upload = m_total_uploaded;
 		st->all_time_download = m_total_downloaded;

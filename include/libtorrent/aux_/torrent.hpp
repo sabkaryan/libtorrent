@@ -500,7 +500,7 @@ namespace libtorrent::aux {
 		bool upload_mode() const { return m_upload_mode || m_graceful_pause_mode; }
 		bool is_upload_only() const { return is_finished() || upload_mode(); }
 
-		int seed_rank(aux::session_settings const& s) const;
+		int seed_rank(aux::session_settings const& s, time_point32 now) const;
 
 		void add_piece(piece_index_t piece, char const* data, add_piece_flags_t flags);
 		void add_piece_async(piece_index_t piece, std::vector<char> data, add_piece_flags_t flags);
@@ -1299,9 +1299,9 @@ namespace libtorrent::aux {
 		void post_trackers();
 		std::vector<lt::announce_entry> trackers() const;
 
-		// this sets all the "enabled" states on all trackers, giving them
-		// all one more chance of being tried
-		void enable_all_trackers();
+		// refreshes all trackers' endpoints and re-enables them, giving
+		// disabled ones one more chance of being tried
+		void on_listen_sockets_changed();
 
 		void replace_trackers(std::vector<lt::announce_entry> const& urls);
 

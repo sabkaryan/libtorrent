@@ -46,6 +46,9 @@ namespace libtorrent::aux {
 
 namespace {
 
+// redirects to URLs longer than this are rejected
+constexpr std::size_t max_redirect_url_size = 4096;
+
 // true when an HTTP-type proxy is expected to resolve "hostname" itself,
 // via the hostname embedded in the CONNECT request. This only applies to
 // SSL; the plaintext case doesn't use a CONNECT tunnel at all, so the
@@ -416,10 +419,18 @@ void http_connection::create_socket(std::string const& hostname, error_code& ec)
 		userdata = m_ssl_ctx;
 	}
 #endif
+	if (m_sock)
+	{
+		// we may be called from a completion handler of the old socket, and
+		// its stream layers (SSL, proxies) may still touch it after the
+		// handler returns
+		post(m_ios, [s = std::move(m_sock)] {});
+	}
 	// assume this is not a tracker connection. Tracker connections that
 	// shouldn't be subject to the proxy should pass in nullptr as the proxy
 	// pointer.
-	m_sock.emplace(instantiate_connection(m_ios, m_sock_proxy, userdata, nullptr, false, false));
+	m_sock = std::make_unique<aux::socket_type>(
+		instantiate_connection(m_ios, m_sock_proxy, userdata, nullptr, false, false));
 
 	if (m_bind_addr)
 	{
@@ -668,10 +679,7 @@ void http_connection::on_connect(error_code const& e)
 
 	if (m_failover)
 	{
-		// this is the last operation referencing the old socket. Replace it
-		// once the stream layers have unwound, they may still touch it after
-		// invoking this handler
-		post(m_ios, std::bind(&http_connection::reconnect, shared_from_this()));
+		reconnect();
 		return;
 	}
 
@@ -688,7 +696,7 @@ void http_connection::on_connect(error_code const& e)
 		// The connection failed. Try the next endpoint in the list.
 		error_code ec;
 		m_sock->close(ec);
-		post(m_ios, std::bind(&http_connection::reconnect, shared_from_this()));
+		reconnect();
 	}
 	else
 	{
@@ -715,6 +723,9 @@ void http_connection::callback(error_code e, span<char> data)
 
 			if (ec)
 			{
+				// regardless of m_handler, or on_timeout would keep acting on this request
+				m_called = true;
+				m_timer.cancel();
 				if (m_handler) m_handler(ec, m_parser, data, *this);
 				return;
 			}
@@ -738,7 +749,7 @@ void http_connection::on_write(error_code const& e)
 
 	if (m_failover)
 	{
-		post(m_ios, std::bind(&http_connection::reconnect, shared_from_this()));
+		reconnect();
 		return;
 	}
 
@@ -781,7 +792,7 @@ void http_connection::on_read(error_code const& e
 
 	if (m_failover)
 	{
-		post(m_ios, std::bind(&http_connection::reconnect, shared_from_this()));
+		reconnect();
 		return;
 	}
 
@@ -854,6 +865,11 @@ void http_connection::on_read(error_code const& e
 			m_sock->close(ec);
 
 			std::string url = aux::resolve_redirect_location(m_url, location);
+			if (url.size() > max_redirect_url_size)
+			{
+				callback(error_code(errors::invalid_redirection));
+				return;
+			}
 
 #if TORRENT_USE_I2P
 			if (m_i2p_conn && !aux::is_i2p_url(url))
