@@ -187,8 +187,10 @@ TORRENT_VERSION_NAMESPACE_3
 		// full length up front, so reading bytes that were not written fails
 		// with ``errors::file_too_short`` instead of returning zeros. Files
 		// with priority 0 are written to their segments, no part file is
-		// used. Moving the storage and renaming files are refused with
-		// ``operation_not_supported``.
+		// used. Segments are always sparse: storage_mode_allocate does not
+		// apply to them. Moving the storage and renaming files are refused
+		// with ``operation_not_supported``. torrent_handle::file_status()
+		// lists one entry for each open segment.
 		//
 		// Only the default disk I/O and the memory disk I/O built on top of it
 		// support segments. write_resume_data() does not encode it.

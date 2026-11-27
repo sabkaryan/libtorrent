@@ -1141,6 +1141,8 @@ pread_storage::pread_storage(
 		TORRENT_ASSERT(!files().pad_file_at(file));
 		TORRENT_ASSERT(!(mode & open_mode::truncate));
 
+		// a segment grows with its writes, it is never allocated up front
+		mode |= open_mode::sparse;
 		if (files().file_flags(file) & file_storage::flag_executable)
 			mode |= open_mode::executable;
 		if (files().file_flags(file) & file_storage::flag_hidden)

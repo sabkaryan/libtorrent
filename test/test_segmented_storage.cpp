@@ -197,6 +197,46 @@ TORRENT_TEST(write_read_hash_through_segments)
 	TEST_CHECK(span<char>(seam) == span<char>(f.data).subspan(2 * piece_size - 1000, 2000));
 }
 
+// three buffers across the boundary of cells 0 and 1, inside file 1: the
+// boundary falls inside the second buffer
+TORRENT_TEST(vectors_across_a_segment_boundary)
+{
+	fixture f("segmented_seam");
+	storage_error se;
+	f.st->initialize(f.sett, se);
+	TEST_CHECK(!se);
+
+	std::int64_t const start = 2 * piece_size - 1000;
+	span<char> const src = span<char>(f.data).subspan(start, 2000);
+	std::array<span<char const>, 3> const wbufs{{src.first(700), src.subspan(700, 600)
+		, src.subspan(1300)}};
+	int ret = f.st->write(f.sett, wbufs, piece_index_t{1}, piece_size - 1000
+		, aux::open_mode::write, {}, se);
+	TEST_CHECK(!se);
+	TEST_EQUAL(ret, 2000);
+
+	std::vector<char> plain(2000);
+	ret = f.st->read(f.sett, plain, piece_index_t{1}, piece_size - 1000
+		, aux::open_mode::read_only, {}, se);
+	TEST_CHECK(!se);
+	TEST_EQUAL(ret, 2000);
+	TEST_CHECK(span<char>(plain) == src);
+
+	std::vector<char> v(2000);
+	std::array<span<char>, 3> const rbufs{{span<char>(v).first(700)
+		, span<char>(v).subspan(700, 600), span<char>(v).subspan(1300)}};
+	ret = f.st->readv(f.sett, rbufs, piece_index_t{1}, piece_size - 1000
+		, aux::open_mode::read_only, {}, se);
+	TEST_CHECK(!se);
+	TEST_EQUAL(ret, 2000);
+	TEST_CHECK(span<char>(v) == src);
+
+	auto const l = f.listing();
+	TEST_EQUAL(l.size(), 2);
+	TEST_EQUAL(l.count("f1-s0.seg"), 1);
+	TEST_EQUAL(l.count("f1-s1.seg"), 1);
+}
+
 TORRENT_TEST(hash2_reads_segments)
 {
 	fixture f("segmented_hash2");

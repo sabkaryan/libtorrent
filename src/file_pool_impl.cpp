@@ -275,7 +275,8 @@ namespace libtorrent::aux {
 		if (!ofe.waiters.empty())
 		{
 			std::cout << std::this_thread::get_id() << " notify_file_open: ("
-				<< ofe.file_key.first << ", " << ofe.file_key.second << ")\n";
+				<< ofe.file_key.storage << ", " << ofe.file_key.file << ", "
+				<< ofe.file_key.cell << ")\n";
 		}
 #endif
 
