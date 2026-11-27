@@ -68,6 +68,9 @@ add_torrent_params write_segments(std::string const& dir, create_flags_t const f
 
 	lt::session ses(settings());
 	torrent_handle const h = ses.add_torrent(atp);
+	// add_piece() is valid once the resume data is checked
+	wait_for_downloading(ses, "ses");
+	TEST_EQUAL(h.status().state, torrent_status::downloading);
 	auto const& fs = atp.ti->layout();
 	for (piece_index_t p(0); p < fs.end_piece(); ++p)
 	{
@@ -100,6 +103,7 @@ struct run_result
 	bool finished = false;
 	torrent_status::state_t state{};
 	bool paused = false;
+	bool auto_managed = true;
 	bool errored = false;
 	int pieces = -1;
 	// the resume data pieces the memory pool still has "in file"
@@ -152,6 +156,7 @@ run_result add_with_resume(add_torrent_params atp, std::vector<int> const& have
 	torrent_status const st = h.status();
 	ret.state = st.state;
 	ret.paused = bool(st.flags & torrent_flags::paused);
+	ret.auto_managed = bool(st.flags & torrent_flags::auto_managed);
 	ret.errored = bool(st.errc);
 	ret.pieces = st.num_pieces;
 	if (memory)
@@ -177,6 +182,8 @@ void check_mismatch(run_result const& r, int const file, std::int64_t const cell
 	TEST_CHECK(r.paused);
 	TEST_CHECK(r.state != torrent_status::checking_files);
 	TEST_CHECK(r.state != torrent_status::seeding);
+	// the torrent waits in checking_resume_data, its files are not checked
+	TEST_EQUAL(r.state, torrent_status::checking_resume_data);
 	TEST_CHECK(!r.errored);
 	TEST_EQUAL(r.pieces, 0);
 }
@@ -304,3 +311,20 @@ TORRENT_TEST(empty_inventory_is_accepted_memory) { empty_inventory_is_accepted(t
 
 TORRENT_TEST(stat_error_is_a_disk_error_pread) { stat_error_is_a_disk_error(false); }
 TORRENT_TEST(stat_error_is_a_disk_error_memory) { stat_error_is_a_disk_error(true); }
+
+// an auto-managed torrent is taken out of auto management, so the queue
+// does not start it again
+void mismatch_leaves_auto_management(bool const memory)
+{
+	add_torrent_params atp = write_segments(complete("seg_resume_auto_managed"), create_torrent::v1_only);
+	error_code ec;
+	remove(seg(atp, "f1-s1.seg"), ec);
+	atp.flags |= torrent_flags::auto_managed;
+	run_result const r = add_with_resume(atp, all_pieces(), memory);
+	TEST_CHECK(r.mismatch);
+	TEST_CHECK(r.paused);
+	TEST_CHECK(!r.auto_managed);
+}
+
+TORRENT_TEST(mismatch_leaves_auto_management_pread) { mismatch_leaves_auto_management(false); }
+TORRENT_TEST(mismatch_leaves_auto_management_memory) { mismatch_leaves_auto_management(true); }
