@@ -5271,6 +5271,12 @@ retry:
 			return ret_t{ptr_t(), params.info_hashes, false};
 		}
 
+		if ((params.flags & torrent_flags::seed_mode) && params.unverified_pieces.count() > 0)
+		{
+			ec = errors::invalid_unverified_pieces;
+			return ret_t{ptr_t(), params.info_hashes, false};
+		}
+
 		if (params.ti
 			&& ((params.info_hashes.has_v1() && params.info_hashes.v1 != params.ti->info_hashes().v1)
 				|| (params.info_hashes.has_v2() && params.info_hashes.v2 != params.ti->info_hashes().v2)

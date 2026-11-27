@@ -74,7 +74,8 @@ namespace {
 				| disk_interface::sequential_access
 				| disk_interface::volatile_read
 				| disk_interface::v1_hash
-				| disk_interface::flush_piece))
+				| disk_interface::flush_piece
+				| disk_interface::storage_only))
 			== disk_job_flags_t{};
 	}
 #endif

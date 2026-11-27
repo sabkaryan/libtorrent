@@ -477,6 +477,14 @@ namespace errors {
 		// memory_policy::memory_only). The piece is downloaded again
 		write_declined,
 
+		// the piece is among add_torrent_params::unverified_pieces and was
+		// not checked by torrent_handle::verify_disk_piece() yet
+		piece_not_verified,
+
+		// add_torrent_params::unverified_pieces is set together with
+		// torrent_flags::seed_mode
+		invalid_unverified_pieces,
+
 		// the number of error codes
 		error_code_max
 	};

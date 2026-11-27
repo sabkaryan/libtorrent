@@ -1109,6 +1109,12 @@ namespace libtorrent {
 		async_call(&aux::torrent::read_piece, piece);
 	}
 
+	void torrent_handle::verify_disk_piece(piece_index_t const piece
+		, std::uint64_t const request_id, std::uint64_t const epoch) const
+	{
+		async_call(&aux::torrent::verify_disk_piece, piece, request_id, epoch);
+	}
+
 	bool torrent_handle::have_piece(piece_index_t piece) const
 	{
 		return sync_call_ret<bool>(false, &aux::torrent::user_have_piece, piece);

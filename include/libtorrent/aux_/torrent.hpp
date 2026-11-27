@@ -27,6 +27,7 @@ see LICENSE file.
 #include <algorithm>
 #include <vector>
 #include <set>
+#include <map>
 #include <list>
 #include <deque>
 #include <limits> // for numeric_limits
@@ -1009,6 +1010,13 @@ namespace libtorrent::aux {
 		// Must be called from the network thread.
 		int forget_piece(piece_index_t index);
 
+		void verify_disk_piece(piece_index_t piece, std::uint64_t request_id, std::uint64_t epoch);
+
+		// see add_torrent_params::unverified_pieces
+		bool unverified_piece(piece_index_t const p) const
+		{ return m_num_unverified > 0 && p >= piece_index_t(0) && p < m_unverified.end_index() && m_unverified[p]; }
+		bool has_unverified_pieces() const { return m_num_unverified > 0; }
+
 		// the number of pieces that have passed
 		// hash check, but aren't necessarily
 		// flushed to disk yet
@@ -1738,6 +1746,19 @@ namespace libtorrent::aux {
 
 		// see piece_generation(). Allocated on the first forget_piece()
 		aux::vector<std::uint16_t, piece_index_t> m_piece_generation;
+
+		// see add_torrent_params::unverified_pieces
+		typed_bitfield<piece_index_t> m_unverified;
+		int m_num_unverified = 0;
+		void clear_unverified(piece_index_t p);
+		void clear_all_unverified();
+
+		// the requests of verify_disk_piece() waiting for the disk job of
+		// their piece: request id and epoch
+		std::map<piece_index_t, std::vector<std::pair<std::uint64_t, std::uint64_t>>> m_disk_verifies;
+		void on_disk_piece_verified(aux::vector<sha256_hash> block_hashes
+			, piece_index_t piece, sha1_hash const& piece_hash
+			, storage_error const& error, std::uint16_t piece_gen);
 
 		// if the error occurred on a file, this is the index of that file
 		// there are a few special cases, when this is negative. See

@@ -669,6 +669,32 @@ namespace libtorrent {
 		, piece_index(piece_num)
 	{}
 
+	disk_piece_verified_alert::disk_piece_verified_alert(aux::stack_allocator& alloc
+		, torrent_handle const& h, piece_index_t const piece, std::uint64_t const rid
+		, std::uint64_t const ep, result_t const r, error_code const& e)
+		: torrent_alert(alloc, h)
+		, piece_index(piece)
+		, request_id(rid)
+		, epoch(ep)
+		, result(r)
+		, error(e)
+	{}
+
+	std::string disk_piece_verified_alert::message() const
+	{
+#ifdef TORRENT_DISABLE_ALERT_MSG
+		return {};
+#else
+		static char const* const names[] = {"verified", "mismatch", "missing_or_short"
+			, "unverified_hash_metadata", "io_error", "stale"};
+		char ret[300];
+		std::snprintf(ret, sizeof(ret), "%s piece: %d verified on disk: %s %s"
+			, torrent_alert::message().c_str(), static_cast<int>(piece_index)
+			, names[static_cast<int>(result)], error ? error.message().c_str() : "");
+		return ret;
+#endif
+	}
+
 	std::string piece_flushed_alert::message() const
 	{
 #ifdef TORRENT_DISABLE_ALERT_MSG
@@ -3223,7 +3249,8 @@ namespace {
 			"file_priorities",
 			"file_status",
 			"ip_ban",
-			"piece_flushed"}};
+			"piece_flushed",
+			"disk_piece_verified"}};
 
 		TORRENT_ASSERT(alert_type >= 0);
 		TORRENT_ASSERT(alert_type < num_alert_types);

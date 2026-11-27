@@ -59,7 +59,8 @@ bool valid_flags(disk_job_flags_t const flags)
 			| disk_interface::sequential_access
 			| disk_interface::volatile_read
 			| disk_interface::v1_hash
-			| disk_interface::flush_piece))
+			| disk_interface::flush_piece
+			| disk_interface::storage_only))
 		== disk_job_flags_t{};
 }
 #endif
@@ -1060,6 +1061,12 @@ void pread_disk_io::async_hash(storage_index_t const storage
 	if (!admit_job(j))
 		return;
 
+	if (flags & disk_interface::storage_only)
+	{
+		queue_job(j);
+		return;
+	}
+
 	aux::disk_cache::hash_result const ret = m_cache.try_hash_piece({j->storage->storage_index(), piece}, j);
 
 	// if we have already computed the piece hash, just post the completion
@@ -1292,7 +1299,7 @@ void pread_disk_io::async_clear_piece(storage_index_t const storage
 
 status_t pread_disk_io::do_job(aux::job::hash& a, aux::pread_disk_job* j)
 {
-	if (j->storage->disable_hash_checks())
+	if (j->storage->disable_hash_checks() && !(j->flags & disk_interface::storage_only))
 	{
 		// hash_piece() is what marks the piece complete, flushable and
 		// evictable, so it is still called, with nothing to compute. This
@@ -1320,6 +1327,73 @@ status_t pread_disk_io::do_job(aux::job::hash& a, aux::pread_disk_job* j)
 	TORRENT_ASSERT(v1 || v2);
 
 	int const blocks_to_read = std::max(blocks_in_piece, blocks_in_piece2);
+
+	// Reads the whole piece from the files in a single I/O operation, rather
+	// than one read per 16 kiB block. v1's addressing spans whatever
+	// files/pad-files the piece touches and zero-fills any pad-file range
+	// (see storage->read()); v2's real data is always a prefix of that same
+	// span, since a pad file only ever follows the real bytes of the file it
+	// aligns, never precedes or overlaps them. So when v1 is also being
+	// hashed, one read of the v1-sized span serves both: the v1 SHA-1 is
+	// hashed over the whole buffer, and the v2 per-block SHA-256 hashes are
+	// computed from its leading piece_size2 bytes. When only v2 is being
+	// hashed, the read is exactly piece_size2 bytes. Either way, all hashing
+	// happens in memory, with no further I/O.
+	auto hash_from_storage = [&]
+	{
+		auto const start_time = aux::steady_clock::now();
+
+		int const read_len = v1 ? piece_size : piece_size2;
+		auto buf = std::make_unique<char[]>(std::size_t(read_len));
+		span<char> const buf_span{buf.get(), read_len};
+
+		j->error.ec.clear();
+		j->storage->read(m_settings, buf_span, a.piece, 0, file_mode, j->flags, j->error);
+
+		if (!j->error.ec)
+		{
+			if (v1)
+			{
+				hasher h;
+				h.update(buf_span);
+				a.piece_hash = h.final();
+			}
+
+			if (v2)
+			{
+				hasher256 h2;
+				int offset = 0;
+				for (int i = 0; i < blocks_in_piece2; ++i)
+				{
+					std::ptrdiff_t const len2 = std::min(default_block_size, piece_size2 - offset);
+					if (a.block_hashes[i].is_all_zeros())
+					{
+						h2.reset();
+						h2.update({buf.get() + offset, len2});
+						a.block_hashes[i] = h2.final();
+					}
+					offset += default_block_size;
+				}
+			}
+
+			std::int64_t const read_time =
+				total_microseconds(aux::steady_clock::now() - start_time);
+
+			m_stats_counters.inc_stats_counter(counters::num_read_back, blocks_to_read);
+			m_stats_counters.inc_stats_counter(counters::num_blocks_read, blocks_to_read);
+			m_stats_counters.inc_stats_counter(counters::num_read_ops, 1);
+			m_stats_counters.inc_stats_counter(counters::disk_hash_time, read_time);
+			m_stats_counters.inc_stats_counter(counters::disk_job_time, read_time);
+		}
+	};
+
+	// neither blocks in the cache nor v2 hashes computed when the blocks
+	// were downloaded stand for the bytes in the files
+	if (j->flags & disk_interface::storage_only)
+	{
+		hash_from_storage();
+		return j->error ? disk_status::fatal_disk_error : status_t{};
+	}
 
 	// async_hash's fast path may have partially populated a.block_hashes
 	// already; preserve those entries (only fill all-zero slots).
@@ -1467,65 +1541,9 @@ status_t pread_disk_io::do_job(aux::job::hash& a, aux::pread_disk_job* j)
 	if (hpr == aux::disk_cache::hash_piece_result::completed)
 		m_generic_threads.interrupt();
 
-	// Fast path for a piece that isn't in the cache at all: read the whole
-	// piece from disk in a single I/O operation, rather than one read per
-	// 16 kiB block. v1's addressing spans whatever files/pad-files the piece
-	// touches and zero-fills any pad-file range (see storage->read()); v2's
-	// real data is always a prefix of that same span, since a pad file only
-	// ever follows the real bytes of the file it aligns, never precedes or
-	// overlaps them. So when v1 is also being hashed, one read of the
-	// v1-sized span serves both: the v1 SHA-1 is hashed over the whole
-	// buffer, and the v2 per-block SHA-256 hashes are computed from its
-	// leading piece_size2 bytes. When only v2 is being hashed, the read is
-	// exactly piece_size2 bytes. Either way, all hashing happens in memory,
-	// with no further I/O.
+	// Fast path for a piece that isn't in the cache at all
 	if (hpr == aux::disk_cache::hash_piece_result::not_in_cache)
-	{
-		auto const start_time = aux::steady_clock::now();
-
-		int const read_len = v1 ? piece_size : piece_size2;
-		auto buf = std::make_unique<char[]>(std::size_t(read_len));
-		span<char> const buf_span{buf.get(), read_len};
-
-		j->error.ec.clear();
-		j->storage->read(m_settings, buf_span, a.piece, 0, file_mode, j->flags, j->error);
-
-		if (!j->error.ec)
-		{
-			if (v1)
-			{
-				hasher h;
-				h.update(buf_span);
-				a.piece_hash = h.final();
-			}
-
-			if (v2)
-			{
-				hasher256 h2;
-				int offset = 0;
-				for (int i = 0; i < blocks_in_piece2; ++i)
-				{
-					std::ptrdiff_t const len2 = std::min(default_block_size, piece_size2 - offset);
-					if (a.block_hashes[i].is_all_zeros())
-					{
-						h2.reset();
-						h2.update({buf.get() + offset, len2});
-						a.block_hashes[i] = h2.final();
-					}
-					offset += default_block_size;
-				}
-			}
-
-			std::int64_t const read_time =
-				total_microseconds(aux::steady_clock::now() - start_time);
-
-			m_stats_counters.inc_stats_counter(counters::num_read_back, blocks_to_read);
-			m_stats_counters.inc_stats_counter(counters::num_blocks_read, blocks_to_read);
-			m_stats_counters.inc_stats_counter(counters::num_read_ops, 1);
-			m_stats_counters.inc_stats_counter(counters::disk_hash_time, read_time);
-			m_stats_counters.inc_stats_counter(counters::disk_job_time, read_time);
-		}
-	}
+		hash_from_storage();
 
 	return j->error ? disk_status::fatal_disk_error : status_t{};
 }

@@ -948,6 +948,7 @@ TEST_SOURCES = \
   test_memory_disk_io.cpp \
   test_memory_session.cpp \
   test_piece_flushed_alert.cpp \
+  test_unverified_pieces.cpp \
   test_slow_hash.cpp \
   test_dos_blocker.cpp \
   test_ed25519.cpp \
