@@ -5883,8 +5883,7 @@ namespace {
 		// piece was downloaded again since. This sits before the suggest
 		// logic so we don't suggest a piece we no longer have.
 		bool const forgotten = t && t->piece_generation(r.piece) != piece_gen;
-		bool const unverified = t && t->unverified_piece(r.piece);
-		if (t && (forgotten || unverified || (!t->user_have_piece(r.piece)
+		if (t && (forgotten || (!t->user_have_piece(r.piece)
 #ifndef TORRENT_DISABLE_PREDICTIVE_PIECES
 			&& !t->is_predictive_piece(r.piece)
 #endif
@@ -5895,7 +5894,6 @@ namespace {
 				, "piece: %d s: %x l: %x %s"
 				, static_cast<int>(r.piece), std::uint32_t(r.start), std::uint32_t(r.length)
 				, forgotten ? "piece was forgotten while this read was in flight"
-					: unverified ? "piece is not verified on disk"
 					: "we don't have this piece anymore");
 #endif
 			m_counters.inc_stats_counter(counters::num_stale_piece_rejects);

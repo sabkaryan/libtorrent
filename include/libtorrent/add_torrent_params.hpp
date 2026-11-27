@@ -348,10 +348,13 @@ TORRENT_VERSION_NAMESPACE_3
 		// announced to peers, peers' requests for it are rejected,
 		// torrent_handle::read_piece() fails for it with
 		// ``errors::piece_not_verified``, and the torrent is neither finished
-		// nor a seed. A bit for a piece not in ``have_pieces`` is ignored. The
-		// pieces are dropped from the set when the torrent checks its files
-		// in full, and a piece is dropped when it is forgotten
-		// (torrent_handle::forget_piece()). Adding the torrent fails with
+		// nor a seed. A bit for a piece not in ``have_pieces`` is ignored, and
+		// so are all of them when the resume data is rejected. The pieces are
+		// dropped from the set when the torrent checks its files in full, and
+		// a piece is dropped when it is forgotten
+		// (torrent_handle::forget_piece()). The set is not saved in resume
+		// data: save_resume_data() lists these pieces in ``have_pieces``, the
+		// caller keeps the set. Adding the torrent fails with
 		// ``errors::invalid_unverified_pieces`` if ``torrent_flags::seed_mode``
 		// is set together with any of these pieces.
 		typed_bitfield<piece_index_t> unverified_pieces;

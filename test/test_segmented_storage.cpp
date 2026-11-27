@@ -460,6 +460,15 @@ TORRENT_TEST(verify_resume_data_checks_each_segment)
 	TEST_CHECK(f.st->verify_resume_data(rd, {}, se));
 	TEST_CHECK(!se);
 
+	// links to the files of other torrents are not supported with segments
+	{
+		aux::vector<std::string, file_index_t> links(f.fs.num_files());
+		links[file_index_t{0}] = "elsewhere";
+		storage_error lerr;
+		TEST_CHECK(!f.st->verify_resume_data(rd, links, lerr));
+		TEST_CHECK(lerr.ec == boost::system::errc::operation_not_supported);
+	}
+
 	auto check = [&](add_torrent_params const& p, error_code const& e, int const file
 		, std::int64_t const cell)
 	{
@@ -521,6 +530,9 @@ TORRENT_TEST(session_writes_and_reads_segments)
 	atp.segment_size = segment_size;
 	atp.segment_suffix = ".seg";
 	torrent_handle const h = ses.add_torrent(atp);
+	// add_piece() is valid once the resume data is checked
+	wait_for_downloading(ses, "segmented");
+	TEST_EQUAL(h.status().state, torrent_status::downloading);
 
 	auto const& fs = atp.ti->layout();
 	std::vector<char> all;

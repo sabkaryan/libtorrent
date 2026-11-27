@@ -3358,10 +3358,11 @@ struct TORRENT_EXPORT oversized_file_alert final : torrent_alert
 			// the metadata lacks the v2 hashes needed to check the piece
 			unverified_hash_metadata,
 
-			// reading the piece failed, see ``error``
+			// reading the piece failed, or the piece index is not valid or the
+			// torrent has no metadata yet; see ``error``
 			io_error,
 
-			// the piece was forgotten or the torrent stopped while it was
+			// the piece was forgotten, or the torrent removed, while it was
 			// being checked; the result says nothing about the bytes now
 			stale
 		};
