@@ -1011,6 +1011,10 @@ namespace libtorrent::aux {
 		int forget_piece(piece_index_t index);
 
 		void verify_disk_piece(piece_index_t piece, std::uint64_t request_id, std::uint64_t epoch);
+		void release_segment(file_index_t file, std::int64_t cell, std::uint64_t token);
+		// whether a piece with bytes in the segment is had (unverified ones
+		// included) or being downloaded
+		bool segment_busy(file_index_t file, std::int64_t cell) const;
 
 		// see add_torrent_params::unverified_pieces
 		bool unverified_piece(piece_index_t const p) const

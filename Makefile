@@ -955,6 +955,7 @@ TEST_SOURCES = \
   test_segmented_storage.cpp \
   test_unverified_pieces.cpp \
   test_segment_resume.cpp \
+  test_release_segment.cpp \
   test_slow_hash.cpp \
   test_dos_blocker.cpp \
   test_ed25519.cpp \

@@ -367,6 +367,16 @@ namespace aux {
 		// piece is left the torrent can become finished and a seed. Other
 		// results leave the piece unverified; a piece whose bytes are wrong
 		// is downloaded again after forget_piece().
+		// When the files are stored as segment files (see
+		// add_torrent_params::segment_size), closes the segment of ``file``
+		// in ``cell`` and deletes it, then posts a segment_released_alert
+		// with ``token`` echoed back. The segment is ``busy``, and stays,
+		// while the torrent has any piece with bytes in it, as downloaded or
+		// unverified, or downloads one. The deletion runs after every disk
+		// operation issued before it and before any issued after: a later
+		// write to the segment creates it again.
+		void release_segment(file_index_t file, std::int64_t cell, std::uint64_t token) const;
+
 		void verify_disk_piece(piece_index_t piece, std::uint64_t request_id
 			, std::uint64_t epoch) const;
 

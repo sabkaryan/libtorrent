@@ -77,7 +77,7 @@ namespace libtorrent {
 	constexpr int user_alert_id = 10000;
 
 	// this constant represents "max_alert_index" + 1
-	constexpr int num_alert_types = 111;
+	constexpr int num_alert_types = 112;
 
 	// internal
 	constexpr int abi_alert_count = 128;
@@ -3412,6 +3412,45 @@ struct TORRENT_EXPORT oversized_file_alert final : torrent_alert
 
 		// ENOENT if the segment is missing, errors::file_too_short if it is
 		// shorter than the piece
+		error_code const error;
+	};
+
+	// posted for each torrent_handle::release_segment() call
+	struct TORRENT_EXPORT segment_released_alert final : torrent_alert
+	{
+		enum class result_t : std::uint8_t
+		{
+			// the segment was closed and deleted
+			removed,
+
+			// there was no such segment file
+			absent,
+
+			// the torrent has or downloads a piece with bytes in the segment:
+			// it was left as it is
+			busy,
+
+			// the segment could not be deleted, or the call is not valid
+			// (no segment files, no metadata, no such segment); see ``error``
+			error
+		};
+
+		// internal
+		TORRENT_UNEXPORT segment_released_alert(aux::stack_allocator& alloc
+			, torrent_handle const& h, file_index_t f, std::int64_t c, std::uint64_t t
+			, result_t r, error_code const& e);
+
+		TORRENT_DEFINE_ALERT_PRIO(segment_released_alert, 111, alert_priority::critical)
+
+		static constexpr alert_category_t static_category = alert_category::storage;
+		std::string message() const override;
+
+		// the values passed to release_segment()
+		file_index_t const file;
+		std::int64_t const cell;
+		std::uint64_t const token;
+
+		result_t const result;
 		error_code const error;
 	};
 

@@ -172,10 +172,11 @@ TORRENT_TEST(alerts_types)
 	TEST_ALERT_TYPE(piece_flushed_alert, 108, alert_priority::normal, alert_category::piece_progress);
 	TEST_ALERT_TYPE(disk_piece_verified_alert, 109, alert_priority::critical, alert_category::storage);
 	TEST_ALERT_TYPE(resume_data_mismatch_alert, 110, alert_priority::critical, alert_category::storage | alert_category::error);
+	TEST_ALERT_TYPE(segment_released_alert, 111, alert_priority::critical, alert_category::storage);
 
 #undef TEST_ALERT_TYPE
 
-	TEST_EQUAL(num_alert_types, 111);
+	TEST_EQUAL(num_alert_types, 112);
 	TEST_EQUAL(num_alert_types, count_alert_types);
 }
 

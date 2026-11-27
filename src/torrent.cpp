@@ -4962,6 +4962,77 @@ namespace {
 	}
 	}
 
+	bool torrent::segment_busy(file_index_t const file, std::int64_t const cell) const
+	{
+		file_storage const& fs = m_torrent_file->layout();
+		aux::segment_map const m(fs, m_segment_size);
+		std::int64_t const start = fs.file_offset(file) + m.segment_file_offset(file, cell);
+		std::int64_t const end = start + m.segment_length(file, cell);
+		for (piece_index_t p(int(start / fs.piece_length()))
+			; p < fs.end_piece() && std::int64_t(static_cast<int>(p)) * fs.piece_length() < end; ++p)
+		{
+			// unverified pieces are among the pieces we have
+			if (have_piece(p)) return true;
+			if (has_picker() && m_picker->is_downloading(p)) return true;
+		}
+		return false;
+	}
+
+	void torrent::release_segment(file_index_t const file, std::int64_t const cell
+		, std::uint64_t const token)
+	{
+		TORRENT_ASSERT(is_single_thread());
+		using result = segment_released_alert::result_t;
+		auto answer = [&](result const r, error_code const& e)
+		{
+			m_ses.alerts().emplace_alert<segment_released_alert>(get_handle(), file, cell
+				, token, r, e);
+		};
+
+		if (m_abort || m_deleted || !m_storage)
+		{
+			answer(result::error, error_code(boost::system::errc::operation_canceled, generic_category()));
+			return;
+		}
+		if (!valid_metadata())
+		{
+			answer(result::error, error_code(errors::no_metadata, libtorrent_category()));
+			return;
+		}
+		if (m_segment_size <= 0)
+		{
+			answer(result::error, error_code(boost::system::errc::operation_not_supported, generic_category()));
+			return;
+		}
+		file_storage const& fs = m_torrent_file->layout();
+		bool const valid_file = file >= file_index_t{0} && file < fs.end_file();
+		auto const cells = valid_file
+			? aux::segment_map(fs, m_segment_size).cells(file)
+			: std::pair<std::int64_t, std::int64_t>(0, 0);
+		if (cell < cells.first || cell >= cells.second)
+		{
+			answer(result::error, error_code(boost::system::errc::invalid_argument, generic_category()));
+			return;
+		}
+		if (segment_busy(file, cell))
+		{
+			answer(result::busy, error_code());
+			return;
+		}
+
+		m_ses.disk_thread().async_release_segment(m_storage, file, cell
+			, [self = shared_from_this(), file, cell, token](storage_error const& e)
+		{
+			error_code const ec = e.ec;
+			result const r = !ec ? result::removed
+				: ec == boost::system::errc::no_such_file_or_directory ? result::absent
+				: result::error;
+			self->m_ses.alerts().emplace_alert<segment_released_alert>(self->get_handle()
+				, file, cell, token, r, ec);
+		});
+		m_ses.deferred_submit_jobs();
+	}
+
 	void torrent::verify_disk_piece(piece_index_t const piece
 		, std::uint64_t const request_id, std::uint64_t const epoch)
 	{

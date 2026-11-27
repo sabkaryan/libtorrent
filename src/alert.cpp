@@ -716,6 +716,31 @@ namespace libtorrent {
 #endif
 	}
 
+	segment_released_alert::segment_released_alert(aux::stack_allocator& alloc
+		, torrent_handle const& h, file_index_t const f, std::int64_t const c
+		, std::uint64_t const t, result_t const r, error_code const& e)
+		: torrent_alert(alloc, h)
+		, file(f)
+		, cell(c)
+		, token(t)
+		, result(r)
+		, error(e)
+	{}
+
+	std::string segment_released_alert::message() const
+	{
+#ifdef TORRENT_DISABLE_ALERT_MSG
+		return {};
+#else
+		static char const* const names[] = {"removed", "absent", "busy", "error"};
+		char ret[300];
+		std::snprintf(ret, sizeof(ret), "%s file %d segment %" PRId64 " released: %s %s"
+			, torrent_alert::message().c_str(), static_cast<int>(file), cell
+			, names[static_cast<int>(result)], error ? error.message().c_str() : "");
+		return ret;
+#endif
+	}
+
 	std::string piece_flushed_alert::message() const
 	{
 #ifdef TORRENT_DISABLE_ALERT_MSG
@@ -3272,7 +3297,8 @@ namespace {
 			"ip_ban",
 			"piece_flushed",
 			"disk_piece_verified",
-			"resume_data_mismatch"}};
+			"resume_data_mismatch",
+			"segment_released"}};
 
 		TORRENT_ASSERT(alert_type >= 0);
 		TORRENT_ASSERT(alert_type < num_alert_types);
