@@ -77,7 +77,7 @@ namespace libtorrent {
 	constexpr int user_alert_id = 10000;
 
 	// this constant represents "max_alert_index" + 1
-	constexpr int num_alert_types = 110;
+	constexpr int num_alert_types = 111;
 
 	// internal
 	constexpr int abi_alert_count = 128;
@@ -3385,6 +3385,33 @@ struct TORRENT_EXPORT oversized_file_alert final : torrent_alert
 		result_t const result;
 
 		// the error of the disk job, if any
+		error_code const error;
+	};
+
+	// posted when the files are stored as segment files (see
+	// add_torrent_params::segment_size) and a segment holding a piece of the
+	// resume data is missing or shorter than that piece. The resume data is
+	// not applied and no full check is run: the torrent is paused and stays
+	// in checking_resume_data, without peers. Remove it and add it again
+	// with resume data that does not name the pieces of that segment.
+	struct TORRENT_EXPORT resume_data_mismatch_alert final : torrent_alert
+	{
+		// internal
+		TORRENT_UNEXPORT resume_data_mismatch_alert(aux::stack_allocator& alloc
+			, torrent_handle const& h, file_index_t f, std::int64_t c, error_code const& e);
+
+		TORRENT_DEFINE_ALERT_PRIO(resume_data_mismatch_alert, 110, alert_priority::critical)
+
+		static constexpr alert_category_t static_category = alert_category::storage
+			| alert_category::error;
+		std::string message() const override;
+
+		// the file and the cell of the segment
+		file_index_t const file;
+		std::int64_t const cell;
+
+		// ENOENT if the segment is missing, errors::file_too_short if it is
+		// shorter than the piece
 		error_code const error;
 	};
 

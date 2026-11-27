@@ -1682,6 +1682,16 @@ status_t pread_disk_io::do_job(aux::job::check_fastresume& a, aux::pread_disk_jo
 	// it's important to not have it cleared out subsequent calls, as long
 	// as they succeed.
 
+	// segment files are checked against the resume data alone: a missing or
+	// short one fails this check, any other error is an I/O error
+	if (j->storage->segmented() && !verify_success)
+	{
+		bool const mismatch = j->error.ec == boost::system::errc::no_such_file_or_directory
+			|| j->error.ec == errors::file_too_short;
+		return (mismatch ? disk_status::resume_data_mismatch : disk_status::fatal_disk_error)
+			| ret_flag;
+	}
+
 	if (m_settings.get_bool(settings_pack::no_recheck_incomplete_resume))
 		return status_t{} | ret_flag;
 

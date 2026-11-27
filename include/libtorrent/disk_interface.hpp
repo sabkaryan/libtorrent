@@ -83,6 +83,13 @@ namespace disk_status {
 	// kick_hasher will post it to completed_jobs once hashing finishes.
 	// perform_job() checks this flag before writing j->ret.
 	constexpr status_t job_deferred = 4_bit;
+
+	// returned from check_fastresume when the files are stored as segment
+	// files (see add_torrent_params::segment_size) and a segment that holds
+	// a piece of the resume data is missing or shorter than that piece. The
+	// error names the file and the cell. No full check follows, whatever
+	// no_recheck_incomplete_resume says.
+	constexpr status_t resume_data_mismatch = 5_bit;
 }
 
 	// internal

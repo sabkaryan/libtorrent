@@ -54,6 +54,9 @@ namespace libtorrent::aux {
 		void abort_jobs();
 
 		bool has_any_file(storage_error&);
+
+		// whether the files are stored as segment files
+		bool segmented() const { return m_segments.enabled(); }
 		void set_file_priority(settings_interface const&
 			, aux::vector<download_priority_t, file_index_t>& prio
 			, storage_error&);
@@ -175,6 +178,11 @@ namespace libtorrent::aux {
 		std::shared_ptr<aux::file_handle> open_segment(settings_interface const&, file_index_t
 			, std::int64_t cell, aux::open_mode_t, storage_error&) const;
 		std::string segment_path(file_index_t, std::int64_t cell) const;
+
+		// whether every segment part of the pieces in ``have`` exists and is
+		// long enough. On failure ``ec`` names the file and the cell, with
+		// ENOENT or file_too_short when a part is missing or short
+		bool verify_segments(typed_bitfield<piece_index_t> const& have, storage_error& ec) const;
 
 		// runs ``op(file_handle&, segment_part const&, int done)`` on each
 		// segment part of ``len`` bytes of ``file`` from ``file_offset``, where

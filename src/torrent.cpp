@@ -2349,6 +2349,23 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
 				m_ses.alerts().emplace_alert<oversized_file_alert>(get_handle());
 		}
 
+		// the segment files do not hold the pieces the resume data names. No
+		// full check: the torrent stays paused, without peers, and the resume
+		// data is not applied
+		if (status & disk_status::resume_data_mismatch)
+		{
+			if (m_ses.alerts().should_post<resume_data_mismatch_alert>())
+			{
+				m_ses.alerts().emplace_alert<resume_data_mismatch_alert>(get_handle()
+					, error.file(), error.cell, error.ec);
+			}
+			auto_managed(false);
+			pause();
+			state_updated();
+			m_need_save_resume_data = need_save_resume_data;
+			return;
+		}
+
 		if (status & disk_status::fatal_disk_error)
 		{
 			TORRENT_ASSERT(m_outstanding_check_files == false);

@@ -393,7 +393,8 @@ namespace {
 				m_inner->async_check_files(to_inner(*rec), resume_data, links
 					, [this, rec, h, have = std::move(resume_have)](status_t const st, storage_error const& e)
 					{
-						if (!e && !(st & (disk_status::fatal_disk_error | disk_status::need_full_check)))
+						if (!e && !(st & (disk_status::fatal_disk_error | disk_status::need_full_check
+							| disk_status::resume_data_mismatch)))
 							checked(*rec, have);
 						inner_answered(rec, [h, st, e] { h(st, e); });
 					});

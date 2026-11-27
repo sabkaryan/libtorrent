@@ -695,6 +695,27 @@ namespace libtorrent {
 #endif
 	}
 
+	resume_data_mismatch_alert::resume_data_mismatch_alert(aux::stack_allocator& alloc
+		, torrent_handle const& h, file_index_t const f, std::int64_t const c, error_code const& e)
+		: torrent_alert(alloc, h)
+		, file(f)
+		, cell(c)
+		, error(e)
+	{}
+
+	std::string resume_data_mismatch_alert::message() const
+	{
+#ifdef TORRENT_DISABLE_ALERT_MSG
+		return {};
+#else
+		char ret[300];
+		std::snprintf(ret, sizeof(ret), "%s resume data mismatch: file %d segment %" PRId64 ": %s"
+			, torrent_alert::message().c_str(), static_cast<int>(file), cell
+			, error.message().c_str());
+		return ret;
+#endif
+	}
+
 	std::string piece_flushed_alert::message() const
 	{
 #ifdef TORRENT_DISABLE_ALERT_MSG
@@ -3250,7 +3271,8 @@ namespace {
 			"file_status",
 			"ip_ban",
 			"piece_flushed",
-			"disk_piece_verified"}};
+			"disk_piece_verified",
+			"resume_data_mismatch"}};
 
 		TORRENT_ASSERT(alert_type >= 0);
 		TORRENT_ASSERT(alert_type < num_alert_types);

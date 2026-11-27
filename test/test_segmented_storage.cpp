@@ -26,6 +26,8 @@ see LICENSE file.
 #include "libtorrent/torrent_info.hpp"
 #include "libtorrent/storage_defs.hpp"
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <array>
 #include <iterator>
@@ -388,6 +390,53 @@ TORRENT_TEST(initialize_reports_an_oversized_segment)
 	status_t const ret = f.st->initialize(f.sett, se);
 	TEST_CHECK(!se);
 	TEST_CHECK(ret & disk_status::oversized_file);
+}
+
+// the segments of the pieces of the resume data are there and long enough
+TORRENT_TEST(verify_resume_data_checks_each_segment)
+{
+	fixture f("segmented_verify");
+	storage_error se;
+	f.st->initialize(f.sett, se);
+	TEST_CHECK(!se);
+	f.write_all();
+	f.st->release_files(se);
+
+	add_torrent_params rd;
+	rd.have_pieces.resize(f.fs.num_pieces(), true);
+	TEST_CHECK(f.st->verify_resume_data(rd, {}, se));
+	TEST_CHECK(!se);
+
+	auto check = [&](add_torrent_params const& p, error_code const& e, int const file
+		, std::int64_t const cell)
+	{
+		storage_error err;
+		TEST_CHECK(!f.st->verify_resume_data(p, {}, err));
+		TEST_CHECK(err.ec == e || err.ec == e.default_error_condition());
+		if (err.ec != e) std::printf("error: %s\n", err.ec.message().c_str());
+		TEST_EQUAL(err.file(), file_index_t{file});
+		TEST_EQUAL(err.cell, cell);
+		TEST_CHECK(err.operation == operation_t::file_stat);
+	};
+
+	// piece 4 needs all of f2-s2
+	std::string const s2 = combine_path(f.save_path, "f2-s2.seg");
+	TEST_EQUAL(::truncate(s2.c_str(), 14463), 0);
+	check(rd, errors::file_too_short, 2, 2);
+
+	// a piece not in the resume data is not looked at
+	add_torrent_params first;
+	first.have_pieces.resize(f.fs.num_pieces(), false);
+	first.have_pieces.set_bit(piece_index_t{0});
+	TEST_CHECK(f.st->verify_resume_data(first, {}, se));
+
+	error_code ec;
+	remove(s2, ec);
+	check(rd, error_code(boost::system::errc::no_such_file_or_directory, generic_category()), 2, 2);
+
+	// any other error is reported as it is
+	TEST_EQUAL(::symlink("f2-s2.seg", s2.c_str()), 0);
+	check(rd, error_code(boost::system::errc::too_many_symbolic_link_levels, generic_category()), 2, 2);
 }
 
 namespace {

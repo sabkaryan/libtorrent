@@ -587,6 +587,11 @@ namespace errors {
 		// kind of operation failed.
 		operation_t operation;
 
+		// when the files are stored as segment files (see
+		// add_torrent_params::segment_size), the cell of the segment the
+		// error is about, or -1
+		std::int64_t cell = -1;
+
 #if TORRENT_ABI_VERSION == 1
 		// Returns a string literal representing the file operation
 		// that failed. If there were no failure, it returns

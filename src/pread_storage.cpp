@@ -12,6 +12,7 @@ see LICENSE file.
 #include "libtorrent/aux_/storage_utils.hpp"
 #include "libtorrent/hasher.hpp"
 
+#include <map>
 #include <ctime>
 #include <algorithm>
 #include <numeric>
@@ -312,6 +313,7 @@ pread_storage::pread_storage(
 					{
 						ec.ec = err;
 						ec.file(i);
+						ec.cell = cell;
 						ec.operation = operation_t::file_stat;
 						return ret;
 					}
@@ -493,6 +495,17 @@ pread_storage::pread_storage(
 		, aux::vector<std::string, file_index_t> const& links
 		, storage_error& ec)
 	{
+		if (m_segments.enabled())
+		{
+			for (auto const& l : links)
+			{
+				if (l.empty()) continue;
+				ec.ec = error_code(boost::system::errc::operation_not_supported, generic_category());
+				ec.operation = operation_t::file_hard_link;
+				return false;
+			}
+			return verify_segments(rd.have_pieces, ec);
+		}
 		return aux::verify_resume_data(rd, links, names()
 			, m_file_priority, m_stat_cache, m_save_path, ec);
 	}
@@ -1126,6 +1139,56 @@ pread_storage::pread_storage(
 			TORRENT_ASSERT(ec);
 			return {};
 		}
+	}
+
+	bool pread_storage::verify_segments(typed_bitfield<piece_index_t> const& have
+		, storage_error& ec) const
+	{
+		file_storage const& fs = files();
+		// the size of each segment that was looked at, -1 if it does not exist
+		std::map<std::pair<file_index_t, std::int64_t>, std::int64_t> sizes;
+		for (piece_index_t const p : have.range())
+		{
+			if (!have[p] || p >= fs.end_piece()) continue;
+			for (auto const& slice : fs.map_block(p, 0, fs.piece_size(p)))
+			{
+				if (fs.pad_file_at(slice.file_index)) continue;
+				bool ok = true;
+				m_segments.for_each_part(slice.file_index, slice.offset, slice.size
+					, [&](aux::segment_part const& part)
+				{
+					auto const key = std::make_pair(slice.file_index, part.cell);
+					auto it = sizes.find(key);
+					if (it == sizes.end())
+					{
+						file_status st;
+						error_code err;
+						stat_file(segment_path(slice.file_index, part.cell), &st, err);
+						if (err && err != boost::system::errc::no_such_file_or_directory)
+						{
+							ec = storage_error(err, slice.file_index, operation_t::file_stat);
+							ec.cell = part.cell;
+							ok = false;
+							return false;
+						}
+						it = sizes.emplace(key, err ? std::int64_t(-1) : st.file_size).first;
+					}
+					if (it->second < part.segment_offset + part.length)
+					{
+						ec = storage_error(it->second < 0
+							? error_code(boost::system::errc::no_such_file_or_directory, generic_category())
+							: error_code(errors::file_too_short)
+							, slice.file_index, operation_t::file_stat);
+						ec.cell = part.cell;
+						ok = false;
+						return false;
+					}
+					return true;
+				});
+				if (!ok) return false;
+			}
+		}
+		return true;
 	}
 
 	std::string pread_storage::segment_path(file_index_t const file, std::int64_t const cell) const
