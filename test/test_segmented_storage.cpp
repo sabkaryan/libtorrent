@@ -544,6 +544,9 @@ TORRENT_TEST(session_writes_and_reads_segments)
 	}
 	TEST_CHECK(wait_for<torrent_finished_alert>(ses, "segmented"));
 	TEST_CHECK(h.status().is_seeding);
+	// the pieces are had before their blocks are written to the files
+	h.flush_cache();
+	TEST_CHECK(wait_for<cache_flushed_alert>(ses, "segmented"));
 
 	// every segment holds its bytes of the torrent
 	std::map<std::string, std::int64_t> const offsets = {
