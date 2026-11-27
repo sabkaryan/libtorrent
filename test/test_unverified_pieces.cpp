@@ -25,7 +25,8 @@ see LICENSE file.
 #include "libtorrent/bencode.hpp"
 #include "libtorrent/aux_/path.hpp"
 
-// interposes pread() for this binary: include it from this file only
+// interposes pwrite(), pwritev() and pread() for this binary: include it
+// from this file only
 #include "write_gate.hpp"
 
 #include <fstream>
@@ -219,11 +220,11 @@ void verified_pieces_finish_the_torrent(disk_io_ctor const& ctor)
 	TEST_CHECK(h.status().is_seeding);
 }
 
-void verify_results(disk_io_ctor const& ctor)
+void verify_results(disk_io_ctor const& ctor, create_flags_t const flags = {})
 {
 	std::string const dir = complete("unverified_results");
 	lt::session ses = make_session(ctor);
-	add_torrent_params const atp = written_torrent(dir);
+	add_torrent_params const atp = written_torrent(dir, flags);
 	corrupt(dir, 1);
 	torrent_handle h = ses.add_torrent(atp);
 	wait_for_downloading(ses, "ses");
@@ -237,6 +238,14 @@ void verify_results(disk_io_ctor const& ctor)
 	TEST_CHECK(r.at(9) == result::missing_or_short);
 	TEST_CHECK(r.at(11) == result::missing_or_short);
 	TEST_CHECK(!h.status().is_finished);
+
+	// no such piece
+	for (int const bad : {-1, num_pieces})
+	{
+		h.verify_disk_piece(piece_index_t{bad}, 1, 1);
+		auto const* v = wait_for<disk_piece_verified_alert>(ses, "ses");
+		TEST_CHECK(v && v->result == result::io_error && v->error == errors::invalid_piece_index);
+	}
 
 	// added again, so that no handle to the old file is open
 	auto readd = [&]
@@ -261,13 +270,14 @@ void verify_results(disk_io_ctor const& ctor)
 }
 
 // the copy of a piece the disk I/O holds is not the piece in the file
-void copy_in_memory_is_not_trusted(disk_io_ctor const& ctor, bool const wait_flushed)
+void copy_in_memory_is_not_trusted(disk_io_ctor const& ctor, bool const wait_flushed
+	, create_flags_t const flags = {})
 {
 	std::string const dir = complete("unverified_ram");
 	error_code ec;
 	remove_all(dir, ec);
 	lt::session ses = make_session(ctor);
-	add_torrent_params atp = ::create_torrent(nullptr, "temporary", piece_size, num_pieces, false);
+	add_torrent_params atp = ::create_torrent(nullptr, "temporary", piece_size, num_pieces, false, flags);
 	atp.save_path = dir;
 	atp.flags &= ~(torrent_flags::paused | torrent_flags::auto_managed);
 	torrent_handle const h = ses.add_torrent(atp);
@@ -344,12 +354,33 @@ void v2_hashes(disk_io_ctor const& ctor)
 		auto const r = verify(ses, h, {2});
 		TEST_CHECK(r.at(2) == result::unverified_hash_metadata);
 	}
+	// a hybrid torrent without its piece layers stands on the v1 hashes
+	for (bool const bad : {false, true})
+	{
+		std::string const dir = complete("unverified_hybrid_nolayers");
+		lt::session ses = make_session(ctor);
+		add_torrent_params atp = written_torrent(dir);
+		if (bad) corrupt(dir, 2);
+		auto const info = atp.ti->info_section();
+		std::vector<char> buf{'d', '4', ':', 'i', 'n', 'f', 'o'};
+		buf.insert(buf.end(), info.begin(), info.end());
+		buf.push_back('e');
+		atp.merkle_trees.clear();
+		atp.merkle_tree_mask.clear();
+		atp.verified_leaf_hashes.clear();
+		atp.ti = std::make_shared<torrent_info>(buf, from_span);
+		TEST_CHECK(atp.ti->info_hashes().has_v1() && atp.ti->info_hashes().has_v2());
+		torrent_handle const h = ses.add_torrent(atp);
+		wait_for_downloading(ses, "ses");
+		auto const r = verify(ses, h, {2});
+		TEST_CHECK(r.at(2) == (bad ? result::mismatch : result::verified));
+	}
 }
 
 #if defined TORRENT_LINUX
 // a piece hashed and held by the disk I/O, whose writes to the file are held:
 // the file does not have it yet
-void held_copy_is_not_the_file(disk_io_ctor const& ctor)
+void held_copy_is_not_the_file(disk_io_ctor const& ctor, create_flags_t const flags = {})
 {
 	std::string const dir = complete("unverified_held_writes");
 	error_code ec;
@@ -359,7 +390,7 @@ void held_copy_is_not_the_file(disk_io_ctor const& ctor)
 	session_params sp(sett);
 	sp.disk_io_constructor = ctor;
 	lt::session ses(std::move(sp));
-	add_torrent_params atp = ::create_torrent(nullptr, "temporary", piece_size, num_pieces, false);
+	add_torrent_params atp = ::create_torrent(nullptr, "temporary", piece_size, num_pieces, false, flags);
 	atp.save_path = dir;
 	atp.flags &= ~(torrent_flags::paused | torrent_flags::auto_managed);
 	torrent_handle const h = ses.add_torrent(atp);
@@ -420,6 +451,38 @@ void forget_while_verifying_is_stale(disk_io_ctor const& ctor)
 	v = wait_for<disk_piece_verified_alert>(ses, "ses");
 	TEST_CHECK(v && v->result == result::stale);
 }
+
+// a request made after forget_piece() does not share the job started
+// before it, and is not answered stale
+void request_after_forget_is_answered(disk_io_ctor const& ctor)
+{
+	lt::session ses = make_session(ctor);
+	add_torrent_params const atp = written_torrent(complete("unverified_after_forget"));
+	torrent_handle h = ses.add_torrent(atp);
+	wait_for_downloading(ses, "ses");
+
+	set_hold_reads(true, false);
+	h.verify_disk_piece(piece_index_t{2}, 5, 9);
+	{
+		std::unique_lock<std::mutex> l(gate_mutex);
+		TEST_CHECK(gate_cv.wait_for(l, std::chrono::seconds(10), [] { return reads_waiting_before > 0; }));
+	}
+	TEST_EQUAL(h.forget_piece(piece_index_t{2}), 0);
+	h.verify_disk_piece(piece_index_t{2}, 6, 10);
+	set_hold_reads(false, false);
+	std::map<std::uint64_t, result> got;
+	auto const end = clock_type::now() + seconds(10);
+	while (got.size() < 2 && clock_type::now() < end)
+	{
+		ses.wait_for_alert(milliseconds(100));
+		std::vector<alert*> alerts;
+		ses.pop_alerts(&alerts);
+		for (alert* a : alerts)
+			if (auto const* v = alert_cast<disk_piece_verified_alert>(a)) got[v->request_id] = v->result;
+	}
+	TEST_CHECK(got.count(5) && got[5] == result::stale);
+	TEST_CHECK(got.count(6) && got[6] == result::verified);
+}
 #endif
 
 } // anonymous namespace
@@ -436,9 +499,15 @@ TORRENT_TEST(verified_pieces_finish_the_torrent_memory)
 
 TORRENT_TEST(verify_results_pread) { verify_results(pread_backend()); }
 TORRENT_TEST(verify_results_memory) { verify_results(memory_backend()); }
+TORRENT_TEST(verify_results_pread_v1) { verify_results(pread_backend(), create_torrent::v1_only); }
+TORRENT_TEST(verify_results_memory_v1) { verify_results(memory_backend(), create_torrent::v1_only); }
 
 TORRENT_TEST(copy_in_memory_is_not_trusted_pread) { copy_in_memory_is_not_trusted(pread_backend(), true); }
 TORRENT_TEST(copy_in_memory_is_not_trusted_memory) { copy_in_memory_is_not_trusted(memory_backend(), false); }
+TORRENT_TEST(copy_in_memory_is_not_trusted_pread_v1)
+{ copy_in_memory_is_not_trusted(pread_backend(), true, create_torrent::v1_only); }
+TORRENT_TEST(copy_in_memory_is_not_trusted_memory_v1)
+{ copy_in_memory_is_not_trusted(memory_backend(), false, create_torrent::v1_only); }
 
 TORRENT_TEST(v2_hashes_pread) { v2_hashes(pread_backend()); }
 TORRENT_TEST(v2_hashes_memory) { v2_hashes(memory_backend()); }
@@ -446,9 +515,60 @@ TORRENT_TEST(v2_hashes_memory) { v2_hashes(memory_backend()); }
 #if defined TORRENT_LINUX
 TORRENT_TEST(held_copy_is_not_the_file_pread) { held_copy_is_not_the_file(pread_backend()); }
 TORRENT_TEST(held_copy_is_not_the_file_memory) { held_copy_is_not_the_file(memory_ram_backend()); }
+TORRENT_TEST(held_copy_is_not_the_file_pread_v1)
+{ held_copy_is_not_the_file(pread_backend(), create_torrent::v1_only); }
+TORRENT_TEST(held_copy_is_not_the_file_memory_v1)
+{ held_copy_is_not_the_file(memory_ram_backend(), create_torrent::v1_only); }
+TORRENT_TEST(request_after_forget_is_answered_pread) { request_after_forget_is_answered(pread_backend()); }
+TORRENT_TEST(request_after_forget_is_answered_memory) { request_after_forget_is_answered(memory_backend()); }
 TORRENT_TEST(forget_while_verifying_is_stale_pread) { forget_while_verifying_is_stale(pread_backend()); }
 TORRENT_TEST(forget_while_verifying_is_stale_memory) { forget_while_verifying_is_stale(memory_backend()); }
 #endif
+
+// resume data rejected without a full check: its pieces are not had, and
+// the unverified set does not keep them once they are downloaded
+TORRENT_TEST(rejected_resume_drops_the_unverified_pieces)
+{
+	std::string const dir = complete("unverified_rejected_resume");
+	add_torrent_params const atp = written_torrent(dir);
+	std::vector<char> bytes(std::size_t(piece_size) * num_pieces);
+	{
+		std::ifstream f(file_of(dir).c_str(), std::ios_base::binary);
+		f.read(bytes.data(), std::streamsize(bytes.size()));
+	}
+	error_code ec;
+	remove(file_of(dir), ec);
+
+	settings_pack sett = settings();
+	sett.set_bool(settings_pack::no_recheck_incomplete_resume, true);
+	session_params sp(sett);
+	sp.disk_io_constructor = pread_backend();
+	lt::session ses(std::move(sp));
+	torrent_handle const h = ses.add_torrent(atp);
+	wait_for_downloading(ses, "ses");
+	TEST_EQUAL(h.status().num_pieces, 0);
+	for (int p = 0; p < num_pieces; ++p)
+		h.add_piece(piece_index_t{p}, bytes.data() + std::size_t(p) * piece_size);
+	TEST_CHECK(wait_for<torrent_finished_alert>(ses, "ses"));
+	h.read_piece(piece_index_t{3});
+	auto const* rp = wait_for<read_piece_alert>(ses, "ses");
+	TEST_CHECK(rp && !rp->error);
+}
+
+// without metadata there is nothing to check
+TORRENT_TEST(verify_without_metadata)
+{
+	lt::session ses = make_session(pread_backend());
+	add_torrent_params const written = written_torrent(complete("unverified_magnet"));
+	add_torrent_params atp;
+	atp.info_hashes = written.ti->info_hashes();
+	atp.save_path = written.save_path;
+	atp.flags &= ~(torrent_flags::paused | torrent_flags::auto_managed);
+	torrent_handle const h = ses.add_torrent(atp);
+	h.verify_disk_piece(piece_index_t{0}, 3, 4);
+	auto const* v = wait_for<disk_piece_verified_alert>(ses, "ses");
+	TEST_CHECK(v && v->result == result::io_error && v->error == errors::no_metadata);
+}
 
 TORRENT_TEST(seed_mode_with_unverified_pieces_is_refused)
 {
