@@ -44,6 +44,45 @@ namespace libtorrent::aux {
 #endif
 		)
 	{
+		TORRENT_ASSERT(is_complete(p));
+		return open_file_entry(file_id{st, file_index}, fn.file_path(file_index, p)
+			, fn.file_size(file_index), m
+#if TORRENT_HAVE_MAP_VIEW_OF_FILE
+			, std::move(open_unmap_lock)
+#endif
+			);
+	}
+
+	template <typename FileEntry>
+	typename file_pool_impl<FileEntry>::FileHandle
+	file_pool_impl<FileEntry>::open_segment(storage_index_t st, std::string const& p
+		, file_index_t const file_index, std::int64_t const cell, std::int64_t const size
+		, open_mode_t const m
+#if TORRENT_HAVE_MAP_VIEW_OF_FILE
+		, typename FileEntry::mutex_type open_unmap_lock
+#endif
+		)
+	{
+		TORRENT_ASSERT(is_complete(p));
+		TORRENT_ASSERT(cell >= 0);
+		return open_file_entry(file_id{st, file_index, cell}, p, size, m
+#if TORRENT_HAVE_MAP_VIEW_OF_FILE
+			, std::move(open_unmap_lock)
+#endif
+			);
+	}
+
+	template <typename FileEntry>
+	typename file_pool_impl<FileEntry>::FileHandle
+	file_pool_impl<FileEntry>::open_file_entry(file_id const& file_key
+		, std::string const& file_path, std::int64_t const size
+		, open_mode_t const m
+#if TORRENT_HAVE_MAP_VIEW_OF_FILE
+		, typename FileEntry::mutex_type open_unmap_lock
+#endif
+		)
+	{
+		file_index_t const file_index = file_key.file;
 		// potentially used to hold a reference to a file object that's
 		// about to be destructed. If we have such object we assign it to
 		// this member to be destructed after we release the std::mutex. On some
@@ -54,9 +93,7 @@ namespace libtorrent::aux {
 
 		std::unique_lock<std::mutex> l(m_mutex);
 
-		TORRENT_ASSERT(is_complete(p));
 		auto& key_view = m_files.template get<0>();
-		file_id const file_key{st, file_index};
 		auto i = key_view.find(file_key);
 
 		if (i == key_view.end())
@@ -74,7 +111,7 @@ namespace libtorrent::aux {
 
 #if TRACE_FILE_POOL
 				std::cout << std::this_thread::get_id() << " waiting for: ("
-					<< file_key.first << ", " << file_key.second << ")\n";
+					<< file_key.storage << ", " << file_key.file << ", " << file_key.cell << ")\n";
 #endif
 				do {
 					woe.cond.wait(l);
@@ -83,7 +120,7 @@ namespace libtorrent::aux {
 				{
 #if TRACE_FILE_POOL
 					std::cout << std::this_thread::get_id() << " open failed: ("
-						<< file_key.first << ", " << file_key.second
+						<< file_key.storage << ", " << file_key.file << ", " << file_key.cell
 						<< "): " << woe.error.ec << std::endl;
 #endif
 					throw_ex<storage_error>(woe.error);
@@ -91,7 +128,7 @@ namespace libtorrent::aux {
 
 #if TRACE_FILE_POOL
 				std::cout << std::this_thread::get_id() << " file opened: ("
-					<< file_key.first << ", " << file_key.second << ")\n";
+					<< file_key.storage << ", " << file_key.file << ", " << file_key.cell << ")\n";
 #endif
 				return woe.mapping;
 			}
@@ -145,7 +182,7 @@ namespace libtorrent::aux {
 
 #if TRACE_FILE_POOL
 		std::cout << std::this_thread::get_id() << " opening file: ("
-			<< file_key.first << ", " << file_key.second << ")\n";
+			<< file_key.storage << ", " << file_key.file << ", " << file_key.cell << ")\n";
 #endif
 
 		l.unlock();
@@ -153,7 +190,7 @@ namespace libtorrent::aux {
 
 		try
 		{
-			FileEntry e = open_file_impl(p, file_index, fn, m, file_key
+			FileEntry e = open_file_impl(file_path, size, m, file_key
 #if TORRENT_HAVE_MAP_VIEW_OF_FILE
 				, std::move(open_unmap_lock)
 #endif
@@ -252,22 +289,20 @@ namespace libtorrent::aux {
 	}
 
 	template <typename FileEntry>
-	FileEntry file_pool_impl<FileEntry>::open_file_impl(std::string const& p
-		, file_index_t const file_index, filenames const& fn
-		, open_mode_t const m, file_id const file_key
+	FileEntry file_pool_impl<FileEntry>::open_file_impl(std::string const& file_path
+		, std::int64_t const size, open_mode_t const m, file_id const file_key
 #if TORRENT_HAVE_MAP_VIEW_OF_FILE
 		, typename FileEntry::mutex_type open_unmap_lock
 #endif
 		)
 	{
-		std::string const file_path = fn.file_path(file_index, p);
 #if TORRENT_HAVE_MAP_VIEW_OF_FILE
 		typename FileEntry::lock_type lou(*open_unmap_lock);
 		TORRENT_UNUSED(lou);
 #endif
 		try
 		{
-			return FileEntry(file_key, file_path, m, fn.file_size(file_index)
+			return FileEntry(file_key, file_path, m, size
 #if TORRENT_HAVE_MAP_VIEW_OF_FILE
 				, open_unmap_lock
 #endif
@@ -295,7 +330,7 @@ namespace libtorrent::aux {
 			// this means the directory the file is in doesn't exist.
 			// so create it
 			se.ec.clear();
-			create_directories(parent_path(fn.file_path(file_index, p)), se.ec);
+			create_directories(parent_path(file_path), se.ec);
 
 			if (se.ec)
 			{
@@ -304,7 +339,7 @@ namespace libtorrent::aux {
 				throw_ex<storage_error>(se);
 			}
 
-			return FileEntry(file_key, file_path, m, fn.file_size(file_index)
+			return FileEntry(file_key, file_path, m, size
 #if TORRENT_HAVE_MAP_VIEW_OF_FILE
 				, open_unmap_lock
 #endif
@@ -329,12 +364,14 @@ namespace libtorrent::aux {
 			std::unique_lock<std::mutex> l(m_mutex);
 
 			auto const& key_view = m_files. template get<0>();
-			auto const start = key_view.lower_bound(file_id{st, file_index_t(0)});
-			auto const end = key_view.upper_bound(file_id{st, std::numeric_limits<file_index_t>::max()});
+			auto const start = key_view.lower_bound(file_id{st, file_index_t(0)
+				, std::numeric_limits<std::int64_t>::min()});
+			auto const end = key_view.upper_bound(file_id{st, std::numeric_limits<file_index_t>::max()
+				, std::numeric_limits<std::int64_t>::max()});
 
 			for (auto i = start; i != end; ++i)
 			{
-				ret.push_back({i->key.second
+				ret.push_back({i->key.file
 					, to_file_open_mode(i->mode, i->mapping->has_memory_map())
 					, i->last_use});
 			}
@@ -351,7 +388,7 @@ namespace libtorrent::aux {
 
 #if TRACE_FILE_POOL
 		std::cout << std::this_thread::get_id() << " removing: ("
-			<< lru_view.front().key.first << ", " << lru_view.front().key.second << ")\n";
+			<< lru_view.front().key.storage << ", " << lru_view.front().key.file << ", " << lru_view.front().key.cell << ")\n";
 #endif
 
 		FileHandle mapping = std::move(lru_view.front().mapping);
@@ -365,14 +402,20 @@ namespace libtorrent::aux {
 	template <typename FileEntry>
 	void file_pool_impl<FileEntry>::release(storage_index_t const st, file_index_t file_index)
 	{
+		std::vector<FileHandle> defer_destruction;
+
 		std::unique_lock<std::mutex> l(m_mutex);
 
 		auto& key_view = m_files. template get<0>();
-		auto const i = key_view.find(file_id{st, file_index});
-		if (i == key_view.end()) return;
+		auto const begin = key_view.lower_bound(file_id{st, file_index
+			, std::numeric_limits<std::int64_t>::min()});
+		auto const end = key_view.upper_bound(file_id{st, file_index
+			, std::numeric_limits<std::int64_t>::max()});
 
-		auto mapping = std::move(i->mapping);
-		key_view.erase(i);
+		for (auto it = begin; it != end; ++it)
+			defer_destruction.emplace_back(std::move(it->mapping));
+
+		if (begin != end) key_view.erase(begin, end);
 
 		// closing a file may take a long time (mac os x), so make sure
 		// we're not holding the mutex
@@ -402,8 +445,10 @@ namespace libtorrent::aux {
 		std::unique_lock<std::mutex> l(m_mutex);
 
 		auto& key_view = m_files. template get<0>();
-		auto const begin = key_view.lower_bound(file_id{st, file_index_t(0)});
-		auto const end = key_view.upper_bound(file_id{st, std::numeric_limits<file_index_t>::max()});
+		auto const begin = key_view.lower_bound(file_id{st, file_index_t(0)
+			, std::numeric_limits<std::int64_t>::min()});
+		auto const end = key_view.upper_bound(file_id{st, std::numeric_limits<file_index_t>::max()
+			, std::numeric_limits<std::int64_t>::max()});
 
 		for (auto it = begin; it != end; ++it)
 			defer_destruction.emplace_back(std::move(it->mapping));

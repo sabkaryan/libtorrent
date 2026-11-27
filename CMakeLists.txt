@@ -219,6 +219,7 @@ set(libtorrent_aux_include_files
 	memory_storage.hpp
 	mmap_storage.hpp
 	precomputed_block_hashes.hpp
+	segment_map.hpp
 	netlink.hpp
 	netlink_utils.hpp
 	noexcept_movable.hpp
@@ -410,6 +411,7 @@ set(sources
 	memory_slab.cpp
 	memory_storage.cpp
 	memory_storage_pool.cpp
+	segment_map.cpp
 	pread_disk_io.cpp
 	pread_storage.cpp
 	proxy_base.cpp

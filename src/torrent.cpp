@@ -51,6 +51,7 @@ see LICENSE file.
 #include <functional>
 
 #include "libtorrent/aux_/torrent.hpp"
+#include "libtorrent/aux_/segment_map.hpp"
 #include "libtorrent/aux_/ceil_div.hpp"
 
 #ifdef TORRENT_SSL_PEERS
@@ -232,6 +233,8 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
 		, m_trackerid(p.trackerid)
 		, m_save_path(complete(p.save_path))
 		, m_part_file_dir(p.part_file_dir)
+		, m_segment_suffix(p.segment_suffix)
+		, m_segment_size(p.segment_size)
 		, m_stats_counters(ses.stats_counters())
 		, m_added_time(p.added_time ? p.added_time : aux::posix_time())
 		, m_completed_time(p.completed_time)
@@ -1987,6 +1990,8 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
 			m_torrent_file->v2()
 		};
 		params.torrent = weak_from_this();
+		params.segment_size = m_segment_size;
+		params.segment_suffix = m_segment_suffix;
 
 		// latched here rather than in the constructor so it is read at the
 		// same time the backend reads it for the storage. Once it is part of
@@ -2068,6 +2073,14 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
 		if (blocks_per_piece > piece_picker::max_blocks_per_piece)
 		{
 			set_error(errors::invalid_piece_size, torrent_status::error_file_none);
+			pause();
+			return;
+		}
+
+		if (!aux::segment_map::valid_size(m_segment_size, m_torrent_file->piece_length())
+			|| !aux::segment_map::valid_suffix(m_segment_suffix))
+		{
+			set_error(errors::invalid_segment_layout, torrent_status::error_file_none);
 			pause();
 			return;
 		}
@@ -7801,6 +7814,8 @@ namespace {
 
 		ret.save_path = m_save_path;
 		ret.part_file_dir = m_part_file_dir;
+		ret.segment_size = m_segment_size;
+		ret.segment_suffix = m_segment_suffix;
 
 		ret.comment = m_comment;
 		ret.created_by = m_created_by;

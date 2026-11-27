@@ -172,6 +172,29 @@ TORRENT_VERSION_NAMESPACE_3
 		// storage-allocation_.
 		storage_mode_t storage_mode = storage_mode_sparse;
 
+		// If greater than 0, each file is stored as several segment files
+		// instead of one file. The byte space of the whole torrent is cut into
+		// cells of ``segment_size`` bytes, counted from the start of the
+		// torrent, and each non-empty intersection of a cell with a file is
+		// stored directly in ``save_path`` as ``f<file>-s<cell>`` followed by
+		// ``segment_suffix``. The names in the metadata are not used. Pad files
+		// and empty files have no segments. ``segment_size`` must be a multiple
+		// of the piece size and ``segment_suffix`` must not contain a directory
+		// separator, otherwise the torrent fails with
+		// ``errors::invalid_segment_layout`` once its metadata is known.
+		//
+		// A segment is created by its first write and is not extended to its
+		// full length up front, so reading bytes that were not written fails
+		// with ``errors::file_too_short`` instead of returning zeros. Files
+		// with priority 0 are written to their segments, no part file is
+		// used. Moving the storage and renaming files are refused with
+		// ``operation_not_supported``.
+		//
+		// Only the default disk I/O and the memory disk I/O built on top of it
+		// support segments. write_resume_data() does not encode it.
+		std::int64_t segment_size = 0;
+		std::string segment_suffix;
+
 		// The ``userdata`` parameter is optional and will be passed on to the
 		// extension constructor functions, if any
 		// (see torrent_handle::add_extension()). It will also be stored in the

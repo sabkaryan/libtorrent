@@ -142,6 +142,12 @@ namespace libtorrent {
 		bool v1;
 		bool v2;
 
+		// if greater than 0, files are stored as segment files of at most
+		// this many bytes, named with ``segment_suffix``. See
+		// add_torrent_params::segment_size
+		std::int64_t segment_size = 0;
+		string_view segment_suffix;
+
 		// the torrent object the storage is for, the one
 		// torrent_handle::native_handle() refers to, so that a disk back end
 		// can tell which torrent a storage belongs to. Empty when the storage

@@ -40,6 +40,37 @@ see LICENSE file.
 
 namespace libtorrent::aux {
 
+namespace {
+
+	// the buffers covering ``len`` bytes of ``bufs`` from byte ``offset``
+	template <typename Char>
+	std::vector<span<Char>> slice_bufs(span<span<Char> const> const bufs
+		, std::int64_t offset, std::int64_t len)
+	{
+		std::vector<span<Char>> ret;
+		for (auto b : bufs)
+		{
+			if (len == 0) break;
+			if (offset >= b.size())
+			{
+				offset -= b.size();
+				continue;
+			}
+			b = b.subspan(offset);
+			offset = 0;
+			if (b.size() > len) b = b.first(len);
+			len -= b.size();
+			ret.push_back(b);
+		}
+		return ret;
+	}
+
+	error_code segments_not_supported()
+	{
+		return boost::system::errc::make_error_code(boost::system::errc::operation_not_supported);
+	}
+}
+
 pread_storage::pread_storage(
 	storage_params const& params, file_pool& pool, bool const disable_hash_checks)
 	: m_files(params.files)
@@ -48,6 +79,8 @@ pread_storage::pread_storage(
 	, m_save_path(complete(params.path))
 	, m_part_file_dir(params.part_file_dir)
 	, m_part_file_name("." + to_hex(params.info_hash) + ".parts")
+	, m_segments(params.files, params.segment_size)
+	, m_segment_suffix(params.segment_suffix)
 	, m_pool(pool)
 	, m_allocate_files(params.mode == storage_mode_allocate)
 	, m_v1(params.v1)
@@ -119,6 +152,18 @@ pread_storage::pread_storage(
 			m_file_priority.resize(prio.size(), default_priority);
 
 		filenames const fs = names();
+
+		// segments hold the bytes of a file whatever its priority, so a change
+		// of priority has nothing to move
+		if (m_segments.enabled())
+		{
+			for (file_index_t i : prio.range())
+			{
+				if (!fs.pad_file_at(i)) m_file_priority[i] = prio[i];
+			}
+			return;
+		}
+
 		for (file_index_t i : prio.range())
 		{
 			// pad files always have priority 0.
@@ -211,6 +256,7 @@ pread_storage::pread_storage(
 	bool pread_storage::use_partfile(file_index_t const index) const
 	{
 		TORRENT_ASSERT_VAL(index >= file_index_t{}, index);
+		if (m_segments.enabled()) return false;
 		if (index >= m_use_partfile.end_index()) return true;
 		return m_use_partfile[index];
 	}
@@ -246,6 +292,34 @@ pread_storage::pread_storage(
 		{
 			std::unique_lock<std::mutex> l(m_file_created_mutex);
 			m_file_created.resize(files().num_files(), false);
+		}
+
+		if (m_segments.enabled())
+		{
+			// segments are created by their first write. One longer than its
+			// part of the file is reported like an oversized file
+			status_t ret{};
+			for (file_index_t const i : files().file_range())
+			{
+				auto const [first, last] = m_segments.cells(i);
+				for (std::int64_t cell = first; cell < last; ++cell)
+				{
+					file_status st;
+					error_code err;
+					stat_file(segment_path(i, cell), &st, err);
+					if (err == boost::system::errc::no_such_file_or_directory) continue;
+					if (err)
+					{
+						ec.ec = err;
+						ec.file(i);
+						ec.operation = operation_t::file_stat;
+						return ret;
+					}
+					if (st.file_size > m_segments.segment_length(i, cell))
+						ret = ret | disk_status::oversized_file;
+				}
+			}
+			return ret;
 		}
 
 		filenames const fs = names();
@@ -293,6 +367,28 @@ pread_storage::pread_storage(
 	{
 		m_stat_cache.reserve(files().num_files());
 
+		if (m_segments.enabled())
+		{
+			for (file_index_t const i : files().file_range())
+			{
+				auto const [first, last] = m_segments.cells(i);
+				for (std::int64_t cell = first; cell < last; ++cell)
+				{
+					file_status st;
+					stat_file(segment_path(i, cell), &st, ec.ec);
+					if (!ec.ec) return true;
+					if (ec.ec != boost::system::errc::no_such_file_or_directory)
+					{
+						ec.file(i);
+						ec.operation = operation_t::file_stat;
+						return false;
+					}
+					ec.ec.clear();
+				}
+			}
+			return false;
+		}
+
 		if (aux::has_any_file(names(), m_save_path, m_stat_cache, ec))
 			return true;
 
@@ -322,6 +418,13 @@ pread_storage::pread_storage(
 	{
 		TORRENT_ASSERT(index >= file_index_t(0));
 		TORRENT_ASSERT(index < files().end_file());
+		if (m_segments.enabled())
+		{
+			ec.ec = segments_not_supported();
+			ec.file(index);
+			ec.operation = operation_t::file_rename;
+			return;
+		}
 		m_pool.release(storage_index(), index);
 		aux::rename_file(files(), m_renamed_files, index, new_filename, m_save_path, ec);
 	}
@@ -346,6 +449,27 @@ pread_storage::pread_storage(
 	{
 		// make sure we don't have the files open
 		m_pool.release(storage_index());
+
+		if (m_segments.enabled())
+		{
+			if (!(options & session::delete_files)) return;
+			for (file_index_t const i : files().file_range())
+			{
+				auto const [first, last] = m_segments.cells(i);
+				for (std::int64_t cell = first; cell < last; ++cell)
+				{
+					error_code err;
+					remove(segment_path(i, cell), err);
+					if (err && err != boost::system::errc::no_such_file_or_directory && !ec)
+					{
+						ec.ec = err;
+						ec.file(i);
+						ec.operation = operation_t::file_remove;
+					}
+				}
+			}
+			return;
+		}
 
 		// if there's a part file open, make sure to destruct it to have it
 		// release the underlying part file. Otherwise we may not be able to
@@ -376,6 +500,14 @@ pread_storage::pread_storage(
 	std::pair<status_t, std::string> pread_storage::move_storage(std::string save_path
 		, move_flags_t const flags, storage_error& ec)
 	{
+		if (m_segments.enabled())
+		{
+			ec.ec = segments_not_supported();
+			ec.file(torrent_status::error_file_none);
+			ec.operation = operation_t::file_rename;
+			return { disk_status::fatal_disk_error, m_save_path };
+		}
+
 		m_pool.release(storage_index());
 
 		status_t ret{};
@@ -445,6 +577,20 @@ pread_storage::pread_storage(
 					return -1;
 				}
 				return ret;
+			}
+
+			if (m_segments.enabled())
+			{
+				ec.operation = operation_t::file_read;
+				return segment_op(sett, file_index, file_offset, buf.size(), mode, ec
+					, [&](file_handle& h, segment_part const& part, int const done)
+				{
+					span<char> const b = buf.subspan(done, part.length);
+					int const r = pread_all(h.fd(), b, part.segment_offset, ec.ec);
+					if (!ec.ec && (flags & disk_interface::volatile_read))
+						advise_dont_need(h.fd(), part.segment_offset, b.size());
+					return r;
+				});
 			}
 
 			auto handle = open_file(sett, file_index, mode, ec);
@@ -523,6 +669,29 @@ pread_storage::pread_storage(
 					return ret;
 				}
 
+				if (m_segments.enabled())
+				{
+					ec.operation = operation_t::file_read;
+					std::int64_t const len = bufs_size(vec);
+					return segment_op(sett, file_index, file_offset, len, mode, ec
+						, [&](file_handle& h, segment_part const& part, int const done)
+					{
+						int r;
+						if (part.length == len)
+						{
+							r = preadv_all(h.fd(), vec, part.segment_offset, ec.ec);
+						}
+						else
+						{
+							auto const sub = slice_bufs(vec, done, part.length);
+							r = preadv_all(h.fd(), sub, part.segment_offset, ec.ec);
+						}
+						if (!ec.ec && (flags & disk_interface::volatile_read))
+							advise_dont_need(h.fd(), part.segment_offset, part.length);
+						return r;
+					});
+				}
+
 				auto handle = open_file(sett, file_index, mode, ec);
 				if (ec)
 					return -1;
@@ -581,6 +750,29 @@ pread_storage::pread_storage(
 					return -1;
 				}
 				return ret;
+			}
+
+			if (m_segments.enabled())
+			{
+				ec.operation = operation_t::file_write;
+				std::int64_t const len = bufs_size(bufs);
+				return segment_op(sett, file_index, file_offset, len, open_mode::write | mode, ec
+					, [&](file_handle& h, segment_part const& part, int const done)
+				{
+					int r;
+					if (part.length == len)
+					{
+						r = pwritev_all(h.fd(), bufs, part.segment_offset, ec.ec);
+					}
+					else
+					{
+						auto const sub = slice_bufs(bufs, done, part.length);
+						r = pwritev_all(h.fd(), sub, part.segment_offset, ec.ec);
+					}
+					if (!ec.ec && write_mode == settings_pack::write_through)
+						sync_file(h.fd(), part.segment_offset, part.length);
+					return r;
+				});
 			}
 
 			// invalidate our stat cache for this file, since
@@ -649,6 +841,20 @@ pread_storage::pread_storage(
 				return ret;
 			}
 
+			if (m_segments.enabled())
+			{
+				ec.operation = operation_t::file_write;
+				return segment_op(sett, file_index, file_offset, buf.size(), open_mode::write | mode, ec
+					, [&](file_handle& h, segment_part const& part, int const done)
+				{
+					span<char const> const b = buf.subspan(done, part.length);
+					int const r = pwrite_all(h.fd(), b, part.segment_offset, ec.ec);
+					if (!ec.ec && write_mode == settings_pack::write_through)
+						sync_file(h.fd(), part.segment_offset, b.size());
+					return r;
+				});
+			}
+
 			// invalidate our stat cache for this file, since
 			// we're writing to it
 			m_stat_cache.set_dirty(file_index);
@@ -715,6 +921,23 @@ pread_storage::pread_storage(
 				return ret;
 			}
 
+			if (m_segments.enabled())
+			{
+				scratch_buffer.resize(std::size_t(buf.size()));
+				ec.operation = operation_t::file_read;
+				int const ret = segment_op(sett, file_index, file_offset, buf.size(), mode, ec
+					, [&](file_handle& h, segment_part const& part, int const done)
+				{
+					span<char> const b = span<char>(scratch_buffer).subspan(done, part.length);
+					int const r = pread_all(h.fd(), b, part.segment_offset, ec.ec);
+					if (!ec.ec && (flags & disk_interface::volatile_read))
+						advise_dont_need(h.fd(), part.segment_offset, b.size());
+					return r;
+				});
+				if (ret >= 0) ph.update(scratch_buffer);
+				return ret;
+			}
+
 			auto handle = open_file(sett, file_index, mode, ec);
 			if (ec) return -1;
 
@@ -771,11 +994,29 @@ pread_storage::pread_storage(
 			return ret;
 		}
 
+		std::unique_ptr<char[]> scratch_buffer(new char[std::size_t(len)]);
+		span<char> b = {scratch_buffer.get(), len};
+
+		if (m_segments.enabled())
+		{
+			error.operation = operation_t::file_read;
+			int const ret = segment_op(sett, file_index, file_offset, len, mode, error
+				, [&](file_handle& h, segment_part const& part, int const done)
+			{
+				span<char> const sub = b.subspan(done, part.length);
+				int const r = pread_all(h.fd(), sub, part.segment_offset, error.ec);
+				if (!error.ec && (flags & disk_interface::volatile_read))
+					advise_dont_need(h.fd(), part.segment_offset, sub.size());
+				return r;
+			});
+			if (ret < 0) return ret;
+			ph.update(b);
+			return static_cast<int>(len);
+		}
+
 		auto handle = open_file(sett, file_index, mode, error);
 		if (error) return -1;
 
-		std::unique_ptr<char[]> scratch_buffer(new char[std::size_t(len)]);
-		span<char> b = {scratch_buffer.get(), len};
 		int const ret = pread_all(handle->fd(), b, file_offset, error.ec);
 		if (error.ec)
 		{
@@ -885,6 +1126,74 @@ pread_storage::pread_storage(
 			TORRENT_ASSERT(ec);
 			return {};
 		}
+	}
+
+	std::string pread_storage::segment_path(file_index_t const file, std::int64_t const cell) const
+	{
+		return combine_path(m_save_path, m_segments.segment_name(file, cell, m_segment_suffix));
+	}
+
+	std::shared_ptr<file_handle> pread_storage::open_segment(settings_interface const& sett
+		, file_index_t const file, std::int64_t const cell
+		, open_mode_t mode, storage_error& ec) const
+	{
+		TORRENT_ASSERT(m_segments.enabled());
+		TORRENT_ASSERT(!files().pad_file_at(file));
+		TORRENT_ASSERT(!(mode & open_mode::truncate));
+
+		if (files().file_flags(file) & file_storage::flag_executable)
+			mode |= open_mode::executable;
+		if (files().file_flags(file) & file_storage::flag_hidden)
+			mode |= open_mode::hidden;
+		if (sett.get_bool(settings_pack::no_atime_storage))
+			mode |= open_mode::no_atime;
+		auto const write_mode = sett.get_int(settings_pack::disk_io_write_mode);
+		if (write_mode == settings_pack::disable_os_cache
+			|| write_mode == settings_pack::write_through)
+		{
+			mode |= open_mode::no_cache;
+		}
+
+		try {
+#if TORRENT_HAVE_MAP_VIEW_OF_FILE
+			int dummy = 0;
+#endif
+			return m_pool.open_segment(storage_index(), segment_path(file, cell), file, cell
+				, m_segments.segment_length(file, cell), mode
+#if TORRENT_HAVE_MAP_VIEW_OF_FILE
+				, &dummy
+#endif
+				);
+		}
+		catch (storage_error const& se)
+		{
+			ec = se;
+			ec.file(file);
+			TORRENT_ASSERT(ec);
+			return {};
+		}
+	}
+
+	template <typename Op>
+	int pread_storage::segment_op(settings_interface const& sett, file_index_t const file
+		, std::int64_t const file_offset, std::int64_t const len, open_mode_t const mode
+		, storage_error& ec, Op op) const
+	{
+		int done = 0;
+		m_segments.for_each_part(file, file_offset, len, [&](segment_part const& part)
+		{
+			auto handle = open_segment(sett, file, part.cell, mode, ec);
+			if (ec) return false;
+			int const r = op(*handle, part, done);
+			if (ec)
+			{
+				ec.file(file);
+				return false;
+			}
+			done += r;
+			return true;
+		});
+		return ec ? -1 : done;
 	}
 
 	bool pread_storage::tick()

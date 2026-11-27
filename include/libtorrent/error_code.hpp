@@ -477,6 +477,10 @@ namespace errors {
 		// memory_policy::memory_only). The piece is downloaded again
 		write_declined,
 
+		// add_torrent_params::segment_size is not a multiple of the piece
+		// size, or segment_suffix contains a directory separator
+		invalid_segment_layout,
+
 		// the number of error codes
 		error_code_max
 	};

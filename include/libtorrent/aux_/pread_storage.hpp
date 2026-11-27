@@ -28,6 +28,7 @@ see LICENSE file.
 #include "libtorrent/aux_/vector.hpp"
 #include "libtorrent/aux_/open_mode.hpp" // for aux::open_mode_t
 #include "libtorrent/aux_/precomputed_block_hashes.hpp"
+#include "libtorrent/aux_/segment_map.hpp"
 #include "libtorrent/disk_interface.hpp" // for disk_job_flags_t
 
 namespace libtorrent::aux {
@@ -169,10 +170,28 @@ namespace libtorrent::aux {
 		bool use_partfile(file_index_t index) const;
 		void use_partfile(file_index_t index, bool b);
 
+		// a segment is created by its first write and is not extended up
+		// front, so a read of bytes not written yet is a short read
+		std::shared_ptr<aux::file_handle> open_segment(settings_interface const&, file_index_t
+			, std::int64_t cell, aux::open_mode_t, storage_error&) const;
+		std::string segment_path(file_index_t, std::int64_t cell) const;
+
+		// runs ``op(file_handle&, segment_part const&, int done)`` on each
+		// segment part of ``len`` bytes of ``file`` from ``file_offset``, where
+		// ``done`` is the number of bytes of the range handled before the
+		// part. Returns the bytes handled, or -1 with ``ec`` set
+		template <typename Op>
+		int segment_op(settings_interface const&, file_index_t file, std::int64_t file_offset
+			, std::int64_t len, aux::open_mode_t, storage_error& ec, Op op) const;
+
 		aux::vector<download_priority_t, file_index_t> m_file_priority;
 		std::string m_save_path;
 		std::string m_part_file_dir;
 		std::string m_part_file_name;
+
+		// enabled when the files are stored as segment files
+		aux::segment_map m_segments;
+		std::string m_segment_suffix;
 
 		// this this is an array indexed by file-index. Each slot represents
 		// whether this file has the part-file enabled for it. This is used for

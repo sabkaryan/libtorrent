@@ -398,6 +398,7 @@ SOURCES = \
   memory_storage.cpp              \
   memory_storage_pool.cpp         \
   pread_disk_io.cpp               \
+  segment_map.cpp                 \
   pread_storage.cpp               \
   proxy_base.cpp                  \
   proxy_settings.cpp              \
@@ -637,6 +638,7 @@ HEADERS = \
   aux_/memory_storage.hpp           \
   aux_/mmap_storage.hpp             \
   aux_/precomputed_block_hashes.hpp \
+  aux_/segment_map.hpp              \
   aux_/mmap_disk_job.hpp            \
   aux_/disk_job.hpp                 \
   aux_/netlink.hpp                  \
@@ -948,6 +950,8 @@ TEST_SOURCES = \
   test_memory_disk_io.cpp \
   test_memory_session.cpp \
   test_piece_flushed_alert.cpp \
+  test_segment_map.cpp \
+  test_segmented_storage.cpp \
   test_slow_hash.cpp \
   test_dos_blocker.cpp \
   test_ed25519.cpp \

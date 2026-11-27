@@ -18,6 +18,7 @@ see LICENSE file.
 #include <mutex>
 #include <vector>
 #include <memory>
+#include <tuple>
 #include <condition_variable>
 
 #include "libtorrent/aux_/time.hpp"
@@ -47,7 +48,20 @@ namespace libtorrent::aux {
 
 	TORRENT_EXTRA_EXPORT file_open_mode_t to_file_open_mode(open_mode_t, bool const has_mapping);
 
-	using file_id = std::pair<storage_index_t, file_index_t>;
+	// identifies an open file in the pool. A storage that keeps a file as
+	// several segment files opens one handle per segment, told apart by the
+	// segment's cell. A whole file has cell -1
+	struct file_id
+	{
+		storage_index_t storage;
+		file_index_t file;
+		std::int64_t cell = -1;
+
+		friend bool operator==(file_id const& lhs, file_id const& rhs)
+		{ return std::tie(lhs.storage, lhs.file, lhs.cell) == std::tie(rhs.storage, rhs.file, rhs.cell); }
+		friend bool operator<(file_id const& lhs, file_id const& rhs)
+		{ return std::tie(lhs.storage, lhs.file, lhs.cell) < std::tie(rhs.storage, rhs.file, rhs.cell); }
+	};
 
 	// this is an internal cache of open file mappings.
 	template <typename FileEntry>
@@ -83,9 +97,20 @@ namespace libtorrent::aux {
 #endif
 			);
 
+		// return an open file handle to the segment file at path ``p`` holding
+		// the bytes of file ``file_index`` that fall in cell ``cell``. ``size``
+		// is the length of the segment, used if ``m`` asks for truncation.
+		FileHandle open_segment(storage_index_t st, std::string const& p
+			, file_index_t file_index, std::int64_t cell, std::int64_t size
+			, open_mode_t m
+#if TORRENT_HAVE_MAP_VIEW_OF_FILE
+			, typename FileEntry::mutex_type open_unmap_lock
+#endif
+			);
+
 		// release all file views belonging to the specified storage_interface
 		// (``st``) the overload that takes ``file_index`` releases only the file
-		// with that index in storage ``st``.
+		// with that index in storage ``st``, all of its segments included.
 		void release();
 		void release(storage_index_t st);
 		void release(storage_index_t st, file_index_t file_index);
@@ -154,9 +179,15 @@ namespace libtorrent::aux {
 
 		void notify_file_open(opening_file_entry& ofe, FileHandle, lt::storage_error const&);
 
-		FileEntry open_file_impl(std::string const& p
-			, file_index_t file_index, filenames const& fn
-			, open_mode_t m, file_id file_key
+		FileHandle open_file_entry(file_id const& file_key
+			, std::string const& file_path, std::int64_t size, open_mode_t m
+#if TORRENT_HAVE_MAP_VIEW_OF_FILE
+			, typename FileEntry::mutex_type open_unmap_lock
+#endif
+			);
+
+		FileEntry open_file_impl(std::string const& file_path
+			, std::int64_t size, open_mode_t m, file_id file_key
 #if TORRENT_HAVE_MAP_VIEW_OF_FILE
 			, typename FileEntry::mutex_type open_unmap_lock
 #endif

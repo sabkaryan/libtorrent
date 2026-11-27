@@ -1614,6 +1614,8 @@ namespace libtorrent::aux {
 
 		std::string m_save_path;
 		std::string m_part_file_dir;
+		std::string m_segment_suffix;
+		std::int64_t m_segment_size = 0;
 		aux::cached_slot m_name_idx;
 
 #ifndef TORRENT_DISABLE_PREDICTIVE_PIECES

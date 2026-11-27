@@ -284,7 +284,8 @@ namespace libtorrent {
 			 "directory structure in torrent file exceeds depth limit",
 			 "the specified piece has not been written to the part file",
 			 "files with the same root hash have different sizes",
-			 "the disk backend declined to store the block"}
+			 "the disk backend declined to store the block",
+			 "invalid segment size or segment suffix"}
 		};
 		// clang-format on
 		if (ev < 0 || ev >= msgs.end_index())
