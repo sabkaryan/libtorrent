@@ -90,6 +90,10 @@ inline std::string print_job(aux::disk_job const& j)
 			m_ss << "clear-piece( piece: " << j.piece << " )";
 		}
 
+		void operator()(job::release_segment const& j) const {
+			m_ss << "release-segment( file: " << j.file << " cell: " << j.cell << " )";
+		}
+
 		void operator()(job::partial_read const& j) const {
 			m_ss << "partial-read( piece: " << j.piece << " offset: " << j.offset
 				<< " buf-offset: " << j.buffer_offset << " size: " << j.buffer_size << " )";

@@ -399,6 +399,7 @@ SOURCES = \
   memory_storage_pool.cpp         \
   pread_disk_io.cpp               \
   segment_map.cpp                 \
+  disk_interface.cpp              \
   pread_storage.cpp               \
   proxy_base.cpp                  \
   proxy_settings.cpp              \

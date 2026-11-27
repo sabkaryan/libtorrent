@@ -45,6 +45,7 @@ namespace libtorrent::aux {
 		, file_priority
 		, clear_piece
 		, partial_read
+		, release_segment
 		, num_job_ids
 	};
 
@@ -191,6 +192,16 @@ namespace job {
 		std::function<void()> handler;
 	};
 
+	// closes and deletes one segment file
+	struct release_segment
+	{
+		std::function<void(storage_error const&)> handler;
+
+		// passed in
+		file_index_t file;
+		std::int64_t cell;
+	};
+
 	struct delete_files
 	{
 		std::function<void(storage_error const&)> handler;
@@ -293,6 +304,7 @@ namespace job {
 			, job::file_priority
 			, job::clear_piece
 			, job::partial_read
+			, job::release_segment
 		> action;
 
 		// the type of job this is

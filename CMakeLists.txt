@@ -412,6 +412,7 @@ set(sources
 	memory_storage.cpp
 	memory_storage_pool.cpp
 	segment_map.cpp
+	disk_interface.cpp
 	pread_disk_io.cpp
 	pread_storage.cpp
 	proxy_base.cpp

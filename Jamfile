@@ -948,6 +948,7 @@ SOURCES =
 	pread_disk_io
 	pread_storage
 	segment_map
+	disk_interface
 	posix_disk_io
 	posix_part_file
 	posix_storage

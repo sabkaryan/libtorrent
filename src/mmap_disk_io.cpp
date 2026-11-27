@@ -147,6 +147,7 @@ struct TORRENT_EXTRA_EXPORT mmap_disk_io final
 
 	status_t do_job(aux::job::move_storage& a, aux::mmap_disk_job* j);
 	status_t do_job(aux::job::release_files& a, aux::mmap_disk_job* j);
+	status_t do_job(aux::job::release_segment& a, aux::mmap_disk_job* j);
 	status_t do_job(aux::job::delete_files& a, aux::mmap_disk_job* j);
 	status_t do_job(aux::job::check_fastresume& a, aux::mmap_disk_job* j);
 	status_t do_job(aux::job::rename_file& a, aux::mmap_disk_job* j);
@@ -1100,6 +1101,15 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 
 		a.path = std::move(p);
 		return ret;
+	}
+
+	// never queued: this disk I/O does not store segment files
+	status_t mmap_disk_io::do_job(aux::job::release_segment& a, aux::mmap_disk_job* j)
+	{
+		j->error = storage_error(error_code(boost::system::errc::operation_not_supported
+			, generic_category()), a.file, operation_t::file_remove);
+		j->error.cell = a.cell;
+		return disk_status::fatal_disk_error;
 	}
 
 	status_t mmap_disk_io::do_job(aux::job::release_files&, aux::mmap_disk_job* j)

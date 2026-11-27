@@ -431,6 +431,38 @@ pread_storage::pread_storage(
 		aux::rename_file(files(), m_renamed_files, index, new_filename, m_save_path, ec);
 	}
 
+	void pread_storage::release_segment(file_index_t const file, std::int64_t const cell
+		, storage_error& ec)
+	{
+		if (!m_segments.enabled())
+		{
+			ec = storage_error(segments_not_supported(), file, operation_t::file_remove);
+			ec.cell = cell;
+			return;
+		}
+		bool const valid_file = file >= file_index_t{0} && file < files().end_file();
+		auto const [first, last] = valid_file
+			? m_segments.cells(file) : std::pair<std::int64_t, std::int64_t>(0, 0);
+		if (cell < first || cell >= last)
+		{
+			ec = storage_error(error_code(boost::system::errc::invalid_argument, generic_category())
+				, file, operation_t::file_remove);
+			ec.cell = cell;
+			return;
+		}
+
+		// the descriptor is closed before the file is deleted
+		m_pool.release(storage_index(), file, cell);
+		m_stat_cache.clear();
+		error_code err;
+		remove(segment_path(file, cell), err);
+		if (err)
+		{
+			ec = storage_error(err, file, operation_t::file_remove);
+			ec.cell = cell;
+		}
+	}
+
 	void pread_storage::release_files(storage_error&)
 	{
 		if (m_part_file)

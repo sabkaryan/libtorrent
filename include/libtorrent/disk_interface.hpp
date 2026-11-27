@@ -277,6 +277,16 @@ namespace file_open_mode {
 		virtual void async_release_files(storage_index_t storage
 			, std::function<void()> handler = std::function<void()>()) = 0;
 
+		// closes the segment file of ``file`` in ``cell`` (see
+		// add_torrent_params::segment_size) and deletes it, after every job
+		// issued before for this storage and before any issued after. The
+		// handler gets the error: ENOENT if the segment did not exist. The
+		// default implementation, for disk I/O without segments, calls the
+		// handler before it returns, with operation_not_supported.
+		virtual void async_release_segment(storage_index_t storage
+			, file_index_t file, std::int64_t cell
+			, std::function<void(storage_error const&)> handler);
+
 		// this is called when torrents are added to validate their resume data
 		// against the files on disk. This function is expected to do a few things:
 		//

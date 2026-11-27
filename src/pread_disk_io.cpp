@@ -135,6 +135,8 @@ struct TORRENT_EXTRA_EXPORT pread_disk_io final
 		, std::function<void(piece_index_t, sha256_hash const&, storage_error const&)> handler) override;
 	void async_move_storage(storage_index_t storage, std::string p, move_flags_t flags
 		, std::function<void(status_t, std::string const&, storage_error const&)> handler) override;
+	void async_release_segment(storage_index_t storage, file_index_t file, std::int64_t cell
+		, std::function<void(storage_error const&)> handler) override;
 	void async_release_files(storage_index_t storage
 		, std::function<void()> handler = std::function<void()>()) override;
 	void async_delete_files(storage_index_t storage, remove_flags_t options
@@ -179,6 +181,7 @@ struct TORRENT_EXTRA_EXPORT pread_disk_io final
 
 	status_t do_job(aux::job::move_storage& a, aux::pread_disk_job* j);
 	status_t do_job(aux::job::release_files& a, aux::pread_disk_job* j);
+	status_t do_job(aux::job::release_segment& a, aux::pread_disk_job* j);
 	status_t do_job(aux::job::delete_files& a, aux::pread_disk_job* j);
 	status_t do_job(aux::job::check_fastresume& a, aux::pread_disk_job* j);
 	status_t do_job(aux::job::rename_file& a, aux::pread_disk_job* j);
@@ -1165,6 +1168,21 @@ void pread_disk_io::async_release_files(storage_index_t const storage
 	add_fence_job(j);
 }
 
+void pread_disk_io::async_release_segment(storage_index_t const storage
+	, file_index_t const file, std::int64_t const cell
+	, std::function<void(storage_error const&)> handler)
+{
+	aux::pread_disk_job* j = m_job_pool.allocate_job<aux::job::release_segment>(
+		{},
+		m_torrents[storage]->shared_from_this(),
+		std::move(handler),
+		file,
+		cell
+	);
+
+	add_fence_job(j);
+}
+
 void pread_disk_io::abort_hash_jobs(storage_index_t const storage)
 {
 	// abort outstanding hash jobs belonging to this torrent
@@ -1618,6 +1636,16 @@ status_t pread_disk_io::do_job(aux::job::release_files&, aux::pread_disk_job* j)
 	TORRENT_ASSERT(j->storage->num_outstanding_jobs() == 1);
 	flush_storage(j->storage);
 	j->storage->release_files(j->error);
+	return j->error ? disk_status::fatal_disk_error : status_t{};
+}
+
+status_t pread_disk_io::do_job(aux::job::release_segment& a, aux::pread_disk_job* j)
+{
+	// if this assert fails, something's wrong with the fence logic
+	TORRENT_ASSERT(j->storage->num_outstanding_jobs() == 1);
+	flush_storage(j->storage);
+	m_cache.wait_for_hashing(j->storage->storage_index());
+	j->storage->release_segment(a.file, a.cell, j->error);
 	return j->error ? disk_status::fatal_disk_error : status_t{};
 }
 

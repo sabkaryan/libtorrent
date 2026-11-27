@@ -423,6 +423,26 @@ namespace libtorrent::aux {
 		l.unlock();
 	}
 
+	template <typename FileEntry>
+	void file_pool_impl<FileEntry>::release(storage_index_t const st, file_index_t const file_index
+		, std::int64_t const cell)
+	{
+		FileHandle defer_destruction;
+
+		std::unique_lock<std::mutex> l(m_mutex);
+
+		auto& key_view = m_files. template get<0>();
+		auto const it = key_view.find(file_id{st, file_index, cell});
+		if (it != key_view.end())
+		{
+			defer_destruction = std::move(it->mapping);
+			key_view.erase(it);
+		}
+
+		// the file is closed here while the lock is not held
+		l.unlock();
+	}
+
 	// closes files belonging to the specified
 	// storage, or all if none is specified.
 	template <typename FileEntry>

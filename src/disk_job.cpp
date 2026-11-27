@@ -91,6 +91,12 @@ namespace {
 			j.handler(j.piece);
 		}
 
+		void operator()(job::release_segment& j) const
+		{
+			if (!j.handler) return;
+			j.handler(m_job.error);
+		}
+
 		void operator()(job::partial_read& j) const
 		{
 			if (!j.handler) return;

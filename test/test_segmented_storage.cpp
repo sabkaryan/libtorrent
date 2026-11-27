@@ -392,6 +392,59 @@ TORRENT_TEST(initialize_reports_an_oversized_segment)
 	TEST_CHECK(ret & disk_status::oversized_file);
 }
 
+// one segment is closed in the pool and deleted; a write makes it again
+TORRENT_TEST(release_segment_closes_and_deletes_one_segment)
+{
+	fixture f("segmented_release");
+	storage_error se;
+	f.st->initialize(f.sett, se);
+	TEST_CHECK(!se);
+	f.write_all();
+	check_contents(f);
+
+	auto open_of_file1 = [&] {
+		int n = 0;
+		for (auto const& o : f.pool.get_status(f.st->storage_index()))
+			if (o.file_index == file_index_t{1}) ++n;
+		return n;
+	};
+	TEST_EQUAL(open_of_file1(), 2);
+
+	f.st->release_segment(file_index_t{1}, 1, se);
+	TEST_CHECK(!se);
+	TEST_EQUAL(open_of_file1(), 1);
+	auto expected = expected_segments;
+	expected.erase("f1-s1.seg");
+	TEST_CHECK(f.listing() == expected);
+
+	// again: it is not there
+	f.st->release_segment(file_index_t{1}, 1, se);
+	TEST_CHECK(se.ec == boost::system::errc::no_such_file_or_directory);
+	TEST_EQUAL(se.file(), file_index_t{1});
+	TEST_EQUAL(se.cell, 1);
+	TEST_CHECK(se.operation == operation_t::file_remove);
+
+	// file 0 has no segment in cell 1
+	storage_error bad;
+	f.st->release_segment(file_index_t{0}, 1, bad);
+	TEST_CHECK(bad.ec == boost::system::errc::invalid_argument);
+	storage_error bad_file;
+	f.st->release_segment(file_index_t{7}, 0, bad_file);
+	TEST_CHECK(bad_file.ec == boost::system::errc::invalid_argument);
+
+	// pieces 2 and 3 are written again, into a new segment
+	for (piece_index_t p(2); p < piece_index_t(4); ++p)
+	{
+		span<char> const d = f.piece_data(p);
+		std::array<span<char const>, 1> const bufs{{d}};
+		storage_error we;
+		TEST_EQUAL(f.st->write(f.sett, bufs, p, 0, aux::open_mode::write, {}, we), int(d.size()));
+		TEST_CHECK(!we);
+	}
+	TEST_CHECK(f.listing() == expected_segments);
+	check_contents(f);
+}
+
 // the segments of the pieces of the resume data are there and long enough
 TORRENT_TEST(verify_resume_data_checks_each_segment)
 {

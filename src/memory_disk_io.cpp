@@ -7,6 +7,7 @@ You may use, distribute and modify this code under the terms of the BSD license,
 see LICENSE file.
 */
 
+#include "libtorrent/aux_/segment_map.hpp"
 #include "libtorrent/config.hpp"
 #include "libtorrent/memory_disk_io.hpp"
 #include "libtorrent/disk_interface.hpp"
@@ -155,6 +156,7 @@ namespace {
 			auto rec = std::make_shared<storage_record>();
 			rec->inner = m_inner->new_torrent(params, owner);
 			rec->owner = owner;
+			rec->segment_size = params.segment_size;
 			std::shared_ptr<void> const torrent = params.torrent.lock();
 			rec->own_jobs_of_piece.resize(params.files.num_pieces(), 0);
 			rec->observer = std::make_shared<transfer_observer>(*this, rec);
@@ -432,6 +434,43 @@ namespace {
 				m_inner->async_rename_file(to_inner(*rec), index, name
 					, [this, rec, h](std::string const& n, file_index_t const i, storage_error const& e)
 					{ inner_answered(rec, [h, n, i, e] { h(n, i, e); }); });
+			});
+		}
+
+		// the pieces with bytes in the segment are not in the file any more,
+		// then the default backend deletes it. Their bytes in memory stay
+		void async_release_segment(storage_index_t const storage, file_index_t const file
+			, std::int64_t const cell, std::function<void(storage_error const&)> handler) override
+		{
+			fence(storage, all_pieces, [this, file, cell, h = std::move(handler)]
+				(std::shared_ptr<storage_record> const& rec)
+			{
+				if (rec->removed)
+				{
+					answer_now(*rec, [h] { h(aborted()); });
+					return;
+				}
+				{
+					std::lock_guard<memory_pool_mutex> l(m_pool->mutex);
+					memory_storage& s = *rec->storage;
+					file_storage const& fs = s.files();
+					if (rec->segment_size > 0 && file >= file_index_t{0} && file < fs.end_file())
+					{
+						aux::segment_map const m(fs, rec->segment_size);
+						auto const [first, last] = m.cells(file);
+						if (cell >= first && cell < last)
+						{
+							std::int64_t const start = fs.file_offset(file) + m.segment_file_offset(file, cell);
+							std::int64_t const end = start + m.segment_length(file, cell);
+							for (piece_index_t p(int(start / fs.piece_length()))
+								; p < fs.end_piece() && std::int64_t(static_cast<int>(p)) * fs.piece_length() < end; ++p)
+								s.set_in_file(p, false);
+						}
+					}
+				}
+				m_inner->async_release_segment(to_inner(*rec), file, cell
+					, [this, rec, h](storage_error const& e)
+					{ inner_answered(rec, [h, e] { h(e); }); });
 			});
 		}
 
@@ -716,6 +755,8 @@ namespace {
 			aux::vector<int, piece_index_t> own_jobs_of_piece;
 			// remove_torrent() was called: inner and storage are reset
 			bool removed = false;
+			// storage_params::segment_size
+			std::int64_t segment_size = 0;
 
 			// entries in transfer waiting for their step, in order. Dropped
 			// under the pool's mutex

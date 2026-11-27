@@ -110,10 +110,12 @@ namespace libtorrent::aux {
 
 		// release all file views belonging to the specified storage_interface
 		// (``st``) the overload that takes ``file_index`` releases only the file
-		// with that index in storage ``st``, all of its segments included.
+		// with that index in storage ``st``, all of its segments included. The
+		// one that takes ``cell`` releases one segment of the file.
 		void release();
 		void release(storage_index_t st);
 		void release(storage_index_t st, file_index_t file_index);
+		void release(storage_index_t st, file_index_t file_index, std::int64_t cell);
 
 		// update the allowed number of open file handles to ``size``.
 		void resize(int size);

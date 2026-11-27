@@ -63,6 +63,10 @@ namespace libtorrent::aux {
 		void rename_file(file_index_t index, std::string const& new_filename
 			, storage_error&);
 		void release_files(storage_error&);
+
+		// closes the segment of ``file`` in ``cell`` in the file pool, then
+		// deletes it. ENOENT if it does not exist
+		void release_segment(file_index_t file, std::int64_t cell, storage_error&);
 		void delete_files(remove_flags_t options, storage_error&);
 		status_t initialize(settings_interface const&, storage_error&);
 		std::pair<status_t, std::string> move_storage(std::string save_path
