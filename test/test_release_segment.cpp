@@ -267,6 +267,23 @@ void invalid_calls(bool const memory)
 		&& no_file->error == boost::system::errc::invalid_argument);
 }
 
+// a deletion that fails for another reason than a missing file is an error
+void fails_on_a_directory(bool const memory)
+{
+	setup s(memory);
+	TEST_EQUAL(s.h.forget_piece(piece_index_t{2}), 0);
+	TEST_EQUAL(s.h.forget_piece(piece_index_t{3}), 0);
+	std::string const seg = combine_path(s.save_path, "f1-s1.seg");
+	error_code ec;
+	remove(seg, ec);
+	TEST_CHECK(!ec);
+	create_directory(seg, ec);
+	std::ofstream(combine_path(seg, "x").c_str()) << "x";
+	auto const* r = s.release(1, 1, 41);
+	TEST_CHECK(r && r->result == result::error && r->error);
+	TEST_CHECK(s.exists("f1-s1.seg"));
+}
+
 } // anonymous namespace
 
 TORRENT_TEST(release_a_forgotten_segment_pread) { release_a_forgotten_segment(false); }
@@ -287,3 +304,27 @@ TORRENT_TEST(release_segment_without_segments)
 	TEST_CHECK(r && r->result == result::error
 		&& r->error == boost::system::errc::operation_not_supported);
 }
+
+
+// without metadata the answer names it
+TORRENT_TEST(release_segment_without_metadata)
+{
+	std::string const dir = complete("release_segment_magnet");
+	error_code ec;
+	remove_all(dir, ec);
+	lt::session ses(settings());
+	add_torrent_params const full = make_torrent(files(), piece_size, create_torrent::v1_only);
+	add_torrent_params atp;
+	atp.info_hashes = full.ti->info_hashes();
+	atp.save_path = dir;
+	atp.segment_size = 2 * piece_size;
+	atp.segment_suffix = ".seg";
+	atp.flags &= ~(torrent_flags::paused | torrent_flags::auto_managed);
+	torrent_handle const h = ses.add_torrent(atp);
+	h.release_segment(file_index_t{1}, 1, 5);
+	auto const* a = wait_for<segment_released_alert>(ses);
+	TEST_CHECK(a && a->result == result::error && a->error == errors::no_metadata);
+}
+
+TORRENT_TEST(release_segment_fails_on_a_directory_pread) { fails_on_a_directory(false); }
+TORRENT_TEST(release_segment_fails_on_a_directory_memory) { fails_on_a_directory(true); }

@@ -4969,12 +4969,9 @@ namespace {
 
 	bool torrent::segment_busy(file_index_t const file, std::int64_t const cell) const
 	{
-		file_storage const& fs = m_torrent_file->layout();
-		aux::segment_map const m(fs, m_segment_size);
-		std::int64_t const start = fs.file_offset(file) + m.segment_file_offset(file, cell);
-		std::int64_t const end = start + m.segment_length(file, cell);
-		for (piece_index_t p(int(start / fs.piece_length()))
-			; p < fs.end_piece() && std::int64_t(static_cast<int>(p)) * fs.piece_length() < end; ++p)
+		auto const [begin, end] = aux::segment_map(m_torrent_file->layout(), m_segment_size)
+			.segment_pieces(file, cell);
+		for (piece_index_t p = begin; p < end; ++p)
 		{
 			// unverified pieces are among the pieces we have
 			if (have_piece(p)) return true;
@@ -4994,7 +4991,7 @@ namespace {
 				, token, r, e);
 		};
 
-		if (m_abort || m_deleted || !m_storage)
+		if (m_abort || m_deleted)
 		{
 			answer(result::error, error_code(boost::system::errc::operation_canceled, generic_category()));
 			return;
@@ -5002,6 +4999,11 @@ namespace {
 		if (!valid_metadata())
 		{
 			answer(result::error, error_code(errors::no_metadata, libtorrent_category()));
+			return;
+		}
+		if (!m_storage)
+		{
+			answer(result::error, error_code(boost::system::errc::operation_canceled, generic_category()));
 			return;
 		}
 		if (m_segment_size <= 0)

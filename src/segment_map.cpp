@@ -63,6 +63,16 @@ namespace libtorrent::aux {
 		return end - start;
 	}
 
+	std::pair<piece_index_t, piece_index_t> segment_map::segment_pieces(file_index_t const file
+		, std::int64_t const cell) const
+	{
+		std::int64_t const start = m_files->file_offset(file) + segment_file_offset(file, cell);
+		std::int64_t const end = start + segment_length(file, cell);
+		int const piece_length = m_files->piece_length();
+		return {piece_index_t(int(start / piece_length))
+			, piece_index_t(int((end + piece_length - 1) / piece_length))};
+	}
+
 	std::pair<piece_index_t, piece_index_t> segment_map::cell_pieces(std::int64_t const cell) const
 	{
 		TORRENT_ASSERT(enabled());

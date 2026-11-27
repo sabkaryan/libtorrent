@@ -94,6 +94,12 @@ TORRENT_TEST(unaligned_file_clips_absolute_cells)
 	TEST_CHECK(m.cell_pieces(1) == std::make_pair(piece_index_t{2}, piece_index_t{3}));
 	TEST_CHECK(m.cell_pieces(2) == std::make_pair(piece_index_t{4}, piece_index_t{4}));
 
+	// [first, end): a piece is listed if any of its bytes is in the segment
+	TEST_CHECK(m.segment_pieces(file_index_t{0}, 0) == std::make_pair(piece_index_t{0}, piece_index_t{1}));
+	TEST_CHECK(m.segment_pieces(file_index_t{1}, 0) == std::make_pair(piece_index_t{0}, piece_index_t{2}));
+	TEST_CHECK(m.segment_pieces(file_index_t{1}, 1) == std::make_pair(piece_index_t{2}, piece_index_t{4}));
+	TEST_CHECK(m.segment_pieces(file_index_t{1}, 2) == std::make_pair(piece_index_t{4}, piece_index_t{5}));
+
 	TEST_EQUAL(m.segment_name(file_index_t{1}, 0, ".seg"), "f1-s0.seg");
 	TEST_EQUAL(m.segment_name(file_index_t{1}, 2, ""), "f1-s2");
 }

@@ -65,6 +65,11 @@ namespace libtorrent::aux {
 		// the number of bytes of ``file`` in ``cell``
 		std::int64_t segment_length(file_index_t file, std::int64_t cell) const;
 
+		// the pieces [first, end) with bytes in the segment of ``file`` in
+		// ``cell``
+		std::pair<piece_index_t, piece_index_t> segment_pieces(file_index_t file
+			, std::int64_t cell) const;
+
 		// the first and the last piece with bytes in ``cell``
 		std::pair<piece_index_t, piece_index_t> cell_pieces(std::int64_t cell) const;
 

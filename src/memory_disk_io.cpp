@@ -460,10 +460,8 @@ namespace {
 						auto const [first, last] = m.cells(file);
 						if (cell >= first && cell < last)
 						{
-							std::int64_t const start = fs.file_offset(file) + m.segment_file_offset(file, cell);
-							std::int64_t const end = start + m.segment_length(file, cell);
-							for (piece_index_t p(int(start / fs.piece_length()))
-								; p < fs.end_piece() && std::int64_t(static_cast<int>(p)) * fs.piece_length() < end; ++p)
+							auto const [begin, end] = m.segment_pieces(file, cell);
+							for (piece_index_t p = begin; p < end; ++p)
 								s.set_in_file(p, false);
 						}
 					}
