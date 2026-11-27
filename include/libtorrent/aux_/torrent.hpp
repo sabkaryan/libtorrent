@@ -1756,8 +1756,9 @@ namespace libtorrent::aux {
 		void clear_all_unverified();
 
 		// the requests of verify_disk_piece() waiting for the disk job of
-		// their piece: request id and epoch
-		std::map<piece_index_t, std::vector<std::pair<std::uint64_t, std::uint64_t>>> m_disk_verifies;
+		// their piece and its generation: request id and epoch
+		std::map<std::pair<piece_index_t, std::uint16_t>
+			, std::vector<std::pair<std::uint64_t, std::uint64_t>>> m_disk_verifies;
 		void on_disk_piece_verified(aux::vector<sha256_hash> block_hashes
 			, piece_index_t piece, sha1_hash const& piece_hash
 			, storage_error const& error, std::uint16_t piece_gen);
