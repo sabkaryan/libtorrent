@@ -481,6 +481,14 @@ namespace errors {
 		// size, or segment_suffix contains a directory separator
 		invalid_segment_layout,
 
+		// the piece is among add_torrent_params::unverified_pieces and was
+		// not checked by torrent_handle::verify_disk_piece() yet
+		piece_not_verified,
+
+		// add_torrent_params::unverified_pieces is set together with
+		// torrent_flags::seed_mode
+		invalid_unverified_pieces,
+
 		// the number of error codes
 		error_code_max
 	};

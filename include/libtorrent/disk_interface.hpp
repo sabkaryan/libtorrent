@@ -146,7 +146,7 @@ namespace file_open_mode {
 		time_point last_use;
 	};
 
-	using disk_job_flags_t = flags::bitfield_flag<std::uint8_t, struct disk_job_flags_tag>;
+	using disk_job_flags_t = flags::bitfield_flag<std::uint16_t, struct disk_job_flags_tag>;
 
 	// The disk_interface is the customization point for disk I/O in libtorrent.
 	// implement this interface and provide a factory function to the session constructor
@@ -185,6 +185,12 @@ namespace file_open_mode {
 		// this flag instructs a hash job that we just completed this piece, and
 		// it should be flushed to disk
 		static constexpr disk_job_flags_t flush_piece = 7_bit;
+
+		// for async_hash(): hash the bytes that are in the files, not blocks
+		// or hashes held in a cache or in memory. The disk I/O does not take
+		// the result as evidence that the piece is in the files. The mmap
+		// disk I/O, which has no cache, may still hash a block being written
+		static inline constexpr disk_job_flags_t storage_only = 8_bit;
 
 		// this is called when a new torrent is added. The shared_ptr owns the
 		// object ``p.files`` refers into. Holding on to it keeps that

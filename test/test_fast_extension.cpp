@@ -713,6 +713,105 @@ TORRENT_TEST(reject_fast)
 	print_session_log(*ses);
 }
 
+// reads messages until one with id ``msg`` arrives; returns its length or -1
+int read_until(tcp::socket& s, span<char> buffer, int const msg, int const max_messages = 50)
+{
+	for (int i = 0; i < max_messages; ++i)
+	{
+		int const len = read_message(s, buffer);
+		if (len < 0) return -1;
+		if (len == 0) continue;
+		print_message(buffer.first(len));
+		if (buffer[0] == msg) return len;
+		// a piece we did not verify must never be announced or sent
+		TEST_CHECK(buffer[0] != 0xe); // have_all
+		TEST_CHECK(buffer[0] != 0x7); // piece
+		if (buffer[0] == 0x5)
+		{
+			for (int k = 1; k < len; ++k) TEST_EQUAL(int(buffer[k]), 0);
+		}
+	}
+	return -1;
+}
+
+TORRENT_TEST(unverified_pieces_are_not_served)
+{
+	std::cout << "\n === test unverified pieces ===\n" << std::endl;
+
+	error_code ec;
+	remove_all("tmp1_fast", ec);
+	create_directory("tmp1_fast", ec);
+	std::ofstream out(combine_path("tmp1_fast", "temporary").c_str()
+		, std::ios_base::trunc | std::ios_base::binary);
+	add_torrent_params p = ::create_torrent(&out);
+	out.close();
+	int const num_pieces = p.ti->num_pieces();
+	info_hash_t const ih = p.ti->info_hashes();
+	p.have_pieces.resize(num_pieces, true);
+	p.unverified_pieces.resize(num_pieces, true);
+	p.save_path = "tmp1_fast";
+	p.flags &= ~(torrent_flags::paused | torrent_flags::auto_managed);
+
+	settings_pack sett = settings();
+	sett.set_str(settings_pack::listen_interfaces, test_listen_interface());
+	sett.set_bool(settings_pack::enable_upnp, false);
+	sett.set_bool(settings_pack::enable_natpmp, false);
+	sett.set_bool(settings_pack::enable_lsd, false);
+	sett.set_bool(settings_pack::enable_dht, false);
+	sett.set_int(settings_pack::in_enc_policy, settings_pack::pe_disabled);
+	sett.set_int(settings_pack::out_enc_policy, settings_pack::pe_disabled);
+	sett.set_bool(settings_pack::enable_outgoing_utp, false);
+	sett.set_bool(settings_pack::enable_incoming_utp, false);
+	// every piece is in the allowed-fast set
+	sett.set_int(settings_pack::allowed_fast_set_size, num_pieces + 1);
+	lt::session ses(sett);
+	torrent_handle const th = ses.add_torrent(p);
+	wait_for_downloading(ses, "ses");
+
+	io_context ios;
+	tcp::socket s(ios);
+	s.connect(ep("127.0.0.1", ses.listen_port()), ec);
+	if (ec) TEST_ERROR(ec.message());
+
+	std::vector<char> recv_buffer(0x4000 + 100);
+	do_handshake(s, ih, recv_buffer.data());
+	send_have_none(s);
+	send_interested(s);
+
+	// the bitfield announces no piece
+	TEST_CHECK(read_until(s, recv_buffer, 0x11) > 0); // allow_fast
+
+	// a request in the allowed-fast set is rejected
+	send_request(s, peer_request{piece_index_t{2}, 0, 0x4000});
+	TEST_CHECK(read_until(s, recv_buffer, 0x10) > 0); // reject
+
+	th.verify_disk_piece(piece_index_t{2}, 1, 1);
+	auto const* v = alert_cast<disk_piece_verified_alert>(wait_for_alert(ses
+		, disk_piece_verified_alert::alert_type, "ses"));
+	TEST_CHECK(v && v->result == disk_piece_verified_alert::result_t::verified);
+
+	// once verified it is announced and served
+	int len = read_until(s, recv_buffer, 0x4); // have
+	TEST_CHECK(len == 5);
+	if (len == 5)
+	{
+		char const* ptr = recv_buffer.data() + 1;
+		TEST_EQUAL(aux::read_int32(ptr), 2);
+	}
+	send_request(s, peer_request{piece_index_t{2}, 0, 0x4000});
+	for (int i = 0; i < 50; ++i)
+	{
+		len = read_message(s, recv_buffer);
+		if (len <= 0) break;
+		if (recv_buffer[0] == 0x7) break;
+		TEST_CHECK(recv_buffer[0] != 0x10);
+	}
+	TEST_CHECK(len > 0 && recv_buffer[0] == 0x7);
+
+	s.close();
+	print_session_log(ses);
+}
+
 TORRENT_TEST(allowed_fast_survives_metadata)
 {
 	info_hash_t ih;

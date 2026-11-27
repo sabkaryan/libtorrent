@@ -2417,7 +2417,7 @@ namespace {
 			int mask = char_top_bit;
 			for (piece_index_t i(0); i < piece_index_t(num_pieces); ++i)
 			{
-				if (p.have_piece(i)) *ptr |= mask;
+				if (p.have_piece(i) && !t->unverified_piece(i)) *ptr |= mask;
 				mask >>= 1;
 				if (mask == 0)
 				{

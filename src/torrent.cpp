@@ -438,6 +438,15 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
 		TORRENT_ASSERT(is_single_thread());
 		m_file_priority.assign(p.file_priorities.begin(), p.file_priorities.end());
 
+		// a piece we don't have is not unverified
+		m_unverified = p.unverified_pieces;
+		for (piece_index_t const i : m_unverified.range())
+		{
+			if (m_unverified[i] && !(i < p.have_pieces.end_index() && p.have_pieces[i]))
+				m_unverified.clear_bit(i);
+		}
+		m_num_unverified = m_unverified.count();
+
 		if (m_seed_mode)
 		{
 			m_verified.resize(m_torrent_file->num_pieces(), false);
@@ -844,6 +853,10 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
 		else if (!user_have_piece(piece))
 		{
 			ec.assign(errors::invalid_piece_index, libtorrent_category());
+		}
+		else if (unverified_piece(piece))
+		{
+			ec.assign(errors::piece_not_verified, libtorrent_category());
 		}
 
 		if (ec)
@@ -2083,6 +2096,12 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
 			set_error(errors::invalid_segment_layout, torrent_status::error_file_none);
 			pause();
 			return;
+		}
+
+		if (m_num_unverified > 0)
+		{
+			m_unverified.resize(m_torrent_file->num_pieces(), false);
+			m_num_unverified = m_unverified.count();
 		}
 
 		// --- MAPPED FILES ---
@@ -4784,7 +4803,7 @@ namespace {
 			// a request for it, and not sending it because
 			// we were waiting to receive the piece, now that
 			// we have received it, try to send stuff (fill_send_buffer)
-			if (announce_piece) p->announce_piece(index);
+			if (announce_piece && !unverified_piece(index)) p->announce_piece(index);
 			else p->fill_send_buffer();
 		}
 
@@ -4868,6 +4887,166 @@ namespace {
 		update_want_tick();
 	}
 
+	void torrent::clear_unverified(piece_index_t const p)
+	{
+		if (!unverified_piece(p)) return;
+		m_unverified.clear_bit(p);
+		--m_num_unverified;
+		// is_seed() counts the mask, and so does the gauge
+		if (m_num_unverified == 0) update_gauge();
+	}
+
+	void torrent::clear_all_unverified()
+	{
+		if (m_num_unverified == 0) return;
+		m_unverified.clear();
+		m_num_unverified = 0;
+		update_gauge();
+	}
+
+	namespace {
+
+	// whether the block hashes match the piece's node in the file's merkle
+	// tree, or indeterminate if the tree does not have that node
+	boost::tribool check_v2_piece(file_storage const& fs
+		, aux::vector<aux::merkle_tree, file_index_t> const& trees
+		, piece_index_t const piece, span<sha256_hash const> const block_hashes)
+	{
+		file_index_t const f = fs.file_index_at_piece(piece);
+		if (f >= trees.end_index()) return boost::indeterminate;
+		aux::merkle_tree const& tree = trees[f];
+
+		int const blocks_per_piece = fs.piece_length() / default_block_size;
+		std::int64_t const file_size = fs.file_size(f);
+		bool const one_piece = file_size <= fs.piece_length();
+		int const leafs = one_piece
+			? merkle_num_leafs(int((file_size + default_block_size - 1) / default_block_size))
+			: blocks_per_piece;
+		if (int(block_hashes.size()) > leafs) return false;
+
+		std::vector<sha256_hash> padded(std::size_t(leafs), sha256_hash{});
+		std::copy(block_hashes.begin(), block_hashes.end(), padded.begin());
+		sha256_hash const root = merkle_root(padded);
+
+		if (one_piece) return root == tree.root();
+		int const piece_in_file = static_cast<int>(piece)
+			- int(fs.file_offset(f) / fs.piece_length());
+		aux::vector<sha256_hash> const layer = tree.get_piece_layer();
+		if (piece_in_file >= layer.end_index() || layer[piece_in_file].is_all_zeros())
+			return boost::indeterminate;
+		return layer[piece_in_file] == root;
+	}
+
+	bool missing_or_short(error_code const& ec)
+	{
+		return ec == boost::system::errc::no_such_file_or_directory
+			|| ec == errors::file_too_short
+			|| ec == boost::asio::error::eof;
+	}
+	}
+
+	void torrent::verify_disk_piece(piece_index_t const piece
+		, std::uint64_t const request_id, std::uint64_t const epoch)
+	{
+		TORRENT_ASSERT(is_single_thread());
+		using result = disk_piece_verified_alert::result_t;
+
+		if (m_abort || m_deleted || !m_storage)
+		{
+			m_ses.alerts().emplace_alert<disk_piece_verified_alert>(get_handle(), piece
+				, request_id, epoch, result::stale
+				, error_code(boost::system::errc::operation_canceled, generic_category()));
+			return;
+		}
+		if (!valid_metadata() || piece < piece_index_t(0) || piece >= m_torrent_file->end_piece())
+		{
+			m_ses.alerts().emplace_alert<disk_piece_verified_alert>(get_handle(), piece
+				, request_id, epoch, result::io_error
+				, error_code(errors::invalid_piece_index, libtorrent_category()));
+			return;
+		}
+
+		auto& waiting = m_disk_verifies[piece];
+		waiting.emplace_back(request_id, epoch);
+		if (waiting.size() > 1) return;
+
+		disk_job_flags_t flags = disk_interface::storage_only;
+		if (torrent_file().info_hashes().has_v1() && !m_disable_v1_hashes)
+			flags |= disk_interface::v1_hash;
+		aux::vector<sha256_hash> hashes;
+		if (torrent_file().info_hashes().has_v2())
+			hashes.resize(torrent_file().layout().blocks_in_piece2(piece));
+
+		std::uint16_t const gen = piece_generation(piece);
+		span<sha256_hash> v2_span(hashes);
+		m_ses.disk_thread().async_hash(m_storage, piece, v2_span, flags
+			, [self = shared_from_this(), hashes = std::move(hashes), gen](
+				piece_index_t p, sha1_hash const& h, storage_error const& e) mutable {
+				self->on_disk_piece_verified(std::move(hashes), p, h, e, gen);
+			});
+		m_ses.deferred_submit_jobs();
+	}
+
+	void torrent::on_disk_piece_verified(aux::vector<sha256_hash> block_hashes
+		, piece_index_t const piece, sha1_hash const& piece_hash
+		, storage_error const& error, std::uint16_t const piece_gen)
+	try
+	{
+		TORRENT_ASSERT(is_single_thread());
+		using result = disk_piece_verified_alert::result_t;
+
+		auto const it = m_disk_verifies.find(piece);
+		if (it == m_disk_verifies.end()) return;
+		auto const waiting = std::move(it->second);
+		m_disk_verifies.erase(it);
+
+		result r = result::verified;
+		if (m_abort || m_deleted || piece_generation(piece) != piece_gen)
+		{
+			r = result::stale;
+		}
+		else if (error)
+		{
+			r = missing_or_short(error.ec) ? result::missing_or_short : result::io_error;
+		}
+		else if (!m_disable_hash_checks)
+		{
+			bool const v1 = torrent_file().info_hashes().has_v1() && !m_disable_v1_hashes;
+			bool const v2 = !block_hashes.empty();
+			boost::tribool const v1_passed = v1
+				? boost::tribool(piece_hash == m_torrent_file->hash_for_piece(piece))
+				: boost::tribool(boost::indeterminate);
+			boost::tribool const v2_passed = v2
+				? check_v2_piece(torrent_file().layout(), m_merkle_trees, piece, block_hashes)
+				: boost::tribool(boost::indeterminate);
+			if (!v1_passed || !v2_passed) r = result::mismatch;
+			else if (v2 && boost::indeterminate(v2_passed)) r = result::unverified_hash_metadata;
+		}
+
+		if (r == result::verified && unverified_piece(piece))
+		{
+			bool const was_finished = is_finished();
+			clear_unverified(piece);
+			// announcing may disconnect a peer
+			std::vector<std::shared_ptr<peer_connection>> peers;
+			for (auto* p : m_connections) peers.push_back(p->self());
+			for (auto const& p : peers)
+			{
+				if (!p->is_disconnecting()) p->announce_piece(piece);
+			}
+			if (!was_finished && is_finished()) finished();
+			else maybe_done_flushing();
+			state_updated();
+		}
+
+		for (auto const& w : waiting)
+		{
+			m_ses.alerts().emplace_alert<disk_piece_verified_alert>(get_handle(), piece
+				, w.first, w.second, r, error.ec);
+		}
+	}
+	catch (...) { handle_exception(); }
+
 	int torrent::forget_piece(piece_index_t const index)
 	{
 		TORRENT_ASSERT(is_single_thread());
@@ -4884,6 +5063,7 @@ namespace {
 		// drop the piece from the picker, as resume data with unfinished
 		// pieces and a v2 hash failure do
 		m_picker->we_dont_have(index);
+		clear_unverified(index);
 		// reads of this piece still in flight may read bytes the caller is now
 		// free to release; their completion must not send them, even once the
 		// piece has been downloaded again
@@ -9424,7 +9604,9 @@ namespace {
 		// the picker is done once that queue is empty too. Dropping it before
 		// would drop those writes' completions, and so the pieces'
 		// piece_flushed_alert
-		if (m_picker->is_seeding() && m_picker->get_download_queue_size() == 0)
+		// the picker keeps unverified pieces from being requested
+		if (m_picker->is_seeding() && m_picker->get_download_queue_size() == 0
+			&& m_num_unverified == 0)
 		{
 			// no need for the piece picker anymore
 			// when we're suggesting read cache pieces, we
@@ -9582,6 +9764,7 @@ namespace {
 	{
 		if (!valid_metadata()) return false;
 		if (m_seed_mode) return true;
+		if (m_num_unverified > 0) return false;
 		if (m_have_all) return true;
 		if (m_picker && m_picker->is_seeding()) return true;
 		return m_state == torrent_status::seeding;
@@ -9590,6 +9773,7 @@ namespace {
 	bool torrent::is_finished() const
 	{
 		if (is_seed()) return true;
+		if (m_num_unverified > 0) return false;
 		return valid_metadata() && has_picker() && m_picker->is_finished();
 	}
 
@@ -12701,6 +12885,9 @@ namespace {
 	{
 		TORRENT_ASSERT(is_single_thread());
 		TORRENT_ASSERT(s != 0); // this state isn't used anymore
+
+		// checking the files hashes every piece
+		if (s == torrent_status::checking_files) clear_all_unverified();
 
 #if TORRENT_USE_ASSERTS
 

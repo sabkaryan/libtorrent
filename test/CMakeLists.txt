@@ -45,6 +45,7 @@ endforeach()
 
 # these interpose pwrite() (write_gate.hpp) and need dlsym()
 target_link_libraries(test_forget_piece ${CMAKE_DL_LIBS})
+target_link_libraries(test_unverified_pieces ${CMAKE_DL_LIBS})
 target_link_libraries(test_piece_flushed_alert ${CMAKE_DL_LIBS})
 target_link_libraries(test_memory_disk_io ${CMAKE_DL_LIBS})
 target_link_libraries(test_memory_session ${CMAKE_DL_LIBS})

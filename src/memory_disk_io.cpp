@@ -1530,6 +1530,13 @@ namespace {
 				post(m_ios, [h = std::move(handler), piece] { h(piece, sha1_hash(), declined_error()); });
 				return;
 			}
+			// the bytes in the file, after any transfer to it ends. The answer
+			// says nothing about whether the piece is in the file
+			if (flags & disk_interface::storage_only)
+			{
+				inner_hash(rec, piece, v2, flags, std::move(handler));
+				return;
+			}
 			if (auto ref = memory_entry(*rec, piece))
 			{
 				own_job_started(*rec, piece);

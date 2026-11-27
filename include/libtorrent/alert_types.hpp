@@ -77,7 +77,7 @@ namespace libtorrent {
 	constexpr int user_alert_id = 10000;
 
 	// this constant represents "max_alert_index" + 1
-	constexpr int num_alert_types = 109;
+	constexpr int num_alert_types = 110;
 
 	// internal
 	constexpr int abi_alert_count = 128;
@@ -3338,6 +3338,54 @@ struct TORRENT_EXPORT oversized_file_alert final : torrent_alert
 
 		// the index of the piece whose blocks have all been written
 		piece_index_t const piece_index;
+	};
+
+	// posted for each torrent_handle::verify_disk_piece() call, with the
+	// result of checking the piece's bytes in the files against its hashes
+	struct TORRENT_EXPORT disk_piece_verified_alert final : torrent_alert
+	{
+		enum class result_t : std::uint8_t
+		{
+			// the bytes match every hash the metadata has for the piece
+			verified,
+
+			// the bytes do not match
+			mismatch,
+
+			// a file holding part of the piece is missing or too short
+			missing_or_short,
+
+			// the metadata lacks the v2 hashes needed to check the piece
+			unverified_hash_metadata,
+
+			// reading the piece failed, see ``error``
+			io_error,
+
+			// the piece was forgotten or the torrent stopped while it was
+			// being checked; the result says nothing about the bytes now
+			stale
+		};
+
+		// internal
+		TORRENT_UNEXPORT disk_piece_verified_alert(aux::stack_allocator& alloc
+			, torrent_handle const& h, piece_index_t piece, std::uint64_t request_id
+			, std::uint64_t epoch, result_t r, error_code const& e);
+
+		TORRENT_DEFINE_ALERT_PRIO(disk_piece_verified_alert, 109, alert_priority::critical)
+
+		static constexpr alert_category_t static_category = alert_category::storage;
+		std::string message() const override;
+
+		piece_index_t const piece_index;
+
+		// the values passed to verify_disk_piece()
+		std::uint64_t const request_id;
+		std::uint64_t const epoch;
+
+		result_t const result;
+
+		// the error of the disk job, if any
+		error_code const error;
 	};
 
 	// internal

@@ -355,6 +355,21 @@ namespace aux {
 		//   5 the handle is invalid
 		int forget_piece(piece_index_t piece) const;
 
+		// Checks the bytes of ``piece`` that are in the files against its
+		// hashes, without the copy of the piece any cache or memory disk I/O
+		// may hold, and posts a disk_piece_verified_alert with ``request_id``
+		// and ``epoch`` echoed back. Neither value is interpreted. Several
+		// requests for a piece while one is running share one disk job.
+		//
+		// For a piece of add_torrent_params::unverified_pieces, a
+		// ``verified`` result makes it an ordinary downloaded piece: it is
+		// announced to peers, served and readable, and once no unverified
+		// piece is left the torrent can become finished and a seed. Other
+		// results leave the piece unverified; a piece whose bytes are wrong
+		// is downloaded again after forget_piece().
+		void verify_disk_piece(piece_index_t piece, std::uint64_t request_id
+			, std::uint64_t epoch) const;
+
 #if TORRENT_ABI_VERSION == 1
 		// internal
 		TORRENT_DEPRECATED
