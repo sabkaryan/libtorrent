@@ -109,7 +109,7 @@ namespace {
 		, m_counters(*pack.stats_counters)
 		, m_num_pieces(0)
 		, m_max_out_request_queue(aux::clamp_assign<std::uint16_t>(
-			  m_settings.get_int(settings_pack::max_out_request_queue)))
+			  std::max(1, m_settings.get_int(settings_pack::max_out_request_queue))))
 		, m_remote(pack.endp)
 		, m_disk_thread(*pack.disk_thread)
 		, m_ios(*pack.ios)
@@ -138,6 +138,7 @@ namespace {
 		, m_slow_start(true)
 		, m_mutates_send_buffer(false)
 	{
+		m_desired_queue_size = std::min(m_desired_queue_size, m_max_out_request_queue);
 		m_counters.inc_stats_counter(counters::num_tcp_peers
 			+ static_cast<std::uint8_t>(socket_type_idx(m_socket)));
 		auto t = m_torrent.lock();
@@ -3637,6 +3638,9 @@ namespace {
 		if (has_peer_choked() || !is_interesting()) return false;
 		if (int(m_download_queue.size()) + int(m_request_queue.size())
 			> m_desired_queue_size * 2) return false;
+		// Unsent regular blocks may be promoted or displaced.
+		if (m_download_queue.size() + m_queued_time_critical >= m_max_out_request_queue)
+			return false;
 		if (on_parole()) return false;
 		if (m_disconnecting) return false;
 		auto t = m_torrent.lock();
@@ -3714,6 +3718,10 @@ namespace {
 			return false;
 		}
 
+		bool const full = m_download_queue.size() + m_request_queue.size() >= m_max_out_request_queue;
+		if (full && (!(flags & time_critical) || m_request_queue.size() <= m_queued_time_critical))
+			return false;
+
 		if ((flags & busy) && !(flags & time_critical))
 		{
 			// this block is busy (i.e. it has been requested
@@ -3754,6 +3762,12 @@ namespace {
 				, static_cast<int>(block.piece_index), block.block_index);
 #endif
 			return false;
+		}
+
+		if (full)
+		{
+			t->picker().abort_download(m_request_queue.back().block, peer_info_struct());
+			m_request_queue.pop_back();
 		}
 
 		if (t->alerts().should_post<block_downloading_alert>())
@@ -4190,6 +4204,7 @@ namespace {
 		bool const empty_download_queue = m_download_queue.empty();
 
 		while (!m_request_queue.empty()
+			&& m_download_queue.size() < m_max_out_request_queue
 			&& (int(m_download_queue.size()) < m_desired_queue_size
 				|| m_queued_time_critical > 0))
 		{
@@ -4231,7 +4246,7 @@ namespace {
 				aux::request_merger merger(
 					block.block, piece_sz, t->torrent_file().piece_length(), t->block_size());
 
-				while (!m_request_queue.empty())
+				while (!m_request_queue.empty() && m_download_queue.size() < m_max_out_request_queue)
 				{
 					// cheap check first, so a block that wouldn't be merged
 					// anyway never triggers a piece_size_for_req() lookup below
@@ -4958,7 +4973,19 @@ namespace {
 		peer_log(peer_log_alert::info, peer_log_alert::max_out_queue_size, "%d -> %d"
 			, m_max_out_request_queue, s);
 #endif
-		m_max_out_request_queue = aux::clamp_assign<std::uint16_t>(s);
+		m_max_out_request_queue = aux::clamp_assign<std::uint16_t>(std::max(1, s));
+		m_desired_queue_size = std::min(m_desired_queue_size, m_max_out_request_queue);
+
+		// A new handshake may lower reqq. Let requests already sent drain.
+		auto const t = m_torrent.lock();
+		while (!m_request_queue.empty()
+			&& m_download_queue.size() + m_request_queue.size() > m_max_out_request_queue)
+		{
+			if (t && t->has_picker())
+				t->picker().abort_download(m_request_queue.back().block, peer_info_struct());
+			if (m_request_queue.size() == m_queued_time_critical) --m_queued_time_critical;
+			m_request_queue.pop_back();
+		}
 	}
 
 	int peer_connection::max_out_request_queue() const
@@ -5004,10 +5031,10 @@ namespace {
 			m_desired_queue_size = aux::clamp_assign<std::uint16_t>(desired_queue_size);
 		}
 
-		if (m_desired_queue_size > m_max_out_request_queue)
-			m_desired_queue_size = m_max_out_request_queue;
 		if (m_desired_queue_size < min_request_queue)
 			m_desired_queue_size = min_request_queue;
+		if (m_desired_queue_size > m_max_out_request_queue)
+			m_desired_queue_size = m_max_out_request_queue;
 
 #ifndef TORRENT_DISABLE_LOGGING
 		if (previous_queue_size != m_desired_queue_size)

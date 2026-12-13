@@ -194,6 +194,7 @@ namespace libtorrent::aux {
 		for (piece_block const& pb : interesting_pieces)
 		{
 			if (prefer_contiguous_blocks == 0 && num_requests <= 0) break;
+			if (int(dq.size() + rq.size()) >= c.max_out_request_queue()) break;
 
 			int num_block_requests = p.num_peers(pb);
 			if (num_block_requests > 0)
