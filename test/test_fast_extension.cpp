@@ -1496,8 +1496,6 @@ std::vector<int> request_rounds(int const max_out_request_queue, int const reqq)
 	auto const ti = setup_peer(s, ios, ih, ses, true, false, false, {}, nullptr
 		, [&](settings_pack& p) {
 			p.set_int(settings_pack::max_out_request_queue, max_out_request_queue);
-			// requests for whole pieces are not bounded by the queue size
-			p.set_int(settings_pack::whole_pieces_threshold, 0);
 		});
 
 	char recv_buffer[1000];
@@ -1551,8 +1549,21 @@ TORRENT_TEST(reqq_lowers_request_queue)
 {
 	std::vector<int> const rounds = request_rounds(8, 3);
 	TEST_CHECK(rounds.size() >= 2);
-	// the first requests go out before the queue size is first updated
-	for (std::size_t i = 1; i < rounds.size(); ++i) TEST_CHECK(rounds[i] <= 3);
+	for (int const n : rounds) TEST_CHECK(n <= 3);
+}
+
+TORRENT_TEST(reqq_one_limits_every_round)
+{
+	std::vector<int> const rounds = request_rounds(8, 1);
+	TEST_CHECK(rounds.size() >= 2);
+	for (int const n : rounds) TEST_EQUAL(n, 1);
+}
+
+TORRENT_TEST(local_queue_limit_one_applies_before_first_response)
+{
+	std::vector<int> const rounds = request_rounds(1, 0);
+	TEST_CHECK(rounds.size() >= 2);
+	for (int const n : rounds) TEST_EQUAL(n, 1);
 }
 
 #ifndef TORRENT_DISABLE_EXTENSIONS
