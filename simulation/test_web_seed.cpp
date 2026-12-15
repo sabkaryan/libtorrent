@@ -12,6 +12,8 @@ see LICENSE file.
 */
 
 #include "libtorrent/session.hpp"
+#include "libtorrent/aux_/peer_connection.hpp"
+#include "libtorrent/aux_/torrent.hpp"
 #include "libtorrent/settings_pack.hpp"
 #include "libtorrent/aux_/deadline_timer.hpp"
 #include "libtorrent/ip_filter.hpp"
@@ -131,6 +133,52 @@ void run_test(Setup const& setup
 	});
 
 	test(sim, *ses);
+}
+
+TORRENT_TEST(cancelled_url_seed_timeout)
+{
+	auto params = ::create_torrent({lt::create_file_entry("file", piece_size)}, true);
+	params.url_seeds.push_back("http://2.2.2.2:8080/");
+	torrent_handle h;
+	bool snubbed = false;
+	run_test([&](lt::session& ses) {
+		settings_pack pack;
+		pack.set_int(settings_pack::request_timeout, 3);
+		ses.apply_settings(pack);
+		ses.async_add_torrent(params);
+	}, [&](lt::session&, lt::alert const* a) {
+		if (auto const* at = alert_cast<add_torrent_alert>(a)) h = at->handle;
+		if (alert_cast<peer_snubbed_alert>(a)) snubbed = true;
+	}, [&](sim::simulation& sim, lt::session&) {
+		sim::asio::io_context ios(sim, make_address_v4("2.2.2.2"));
+		using tcp = sim::asio::ip::tcp;
+		tcp::acceptor server(ios);
+		server.open(tcp::v4());
+		server.bind(tcp::endpoint(make_address_v4("2.2.2.2"), 8080));
+		server.listen(1);
+		tcp::socket socket(ios);
+		server.async_accept(socket, [](lt::error_code const& ec) { TEST_CHECK(!ec); });
+		auto connection = [&]() -> lt::aux::peer_connection* {
+			auto const tor = h.native_handle();
+			if (!tor || tor->num_peers() != 1) return nullptr;
+			return *tor->begin();
+		};
+		sim::timer cancel(sim, lt::seconds(2), [&](lt::error_code const&) {
+			auto* p = connection();
+			TEST_CHECK(p && p->type() == connection_type::url_seed);
+			TEST_CHECK(!snubbed);
+			if (!p || p->download_queue().empty()) return;
+			p->cancel_request(piece_block(piece_index_t(0), 0), true);
+			TEST_CHECK(!p->download_queue().empty() && p->download_queue().front().not_wanted);
+		});
+		sim::timer inspect(sim, lt::seconds(6), [&](lt::error_code const&) {
+			auto* p = connection();
+			TEST_CHECK(snubbed);
+			TEST_CHECK(p && p->download_queue().size() == 1 && p->download_queue().front().not_wanted);
+			if (p) TEST_EQUAL(p->outstanding_bytes(), piece_size);
+		});
+		sim.run();
+	}, lt::seconds(7));
 }
 
 TORRENT_TEST(single_file)

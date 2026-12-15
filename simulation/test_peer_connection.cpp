@@ -24,6 +24,7 @@ see LICENSE file.
 #include "libtorrent/aux_/has_block.hpp"
 #include "libtorrent/aux_/peer_connection.hpp"
 #include "libtorrent/aux_/torrent.hpp"
+#include "libtorrent/aux_/torrent_peer.hpp"
 #include "libtorrent/torrent_flags.hpp"
 #include "libtorrent/create_torrent.hpp"
 #include "libtorrent/load_torrent.hpp"
@@ -743,7 +744,8 @@ void test_cancel_timeout(int const count, cancel_reply const reply)
 	bool const prompt = reply == cancel_reply::prompt;
 	bool const stalled = reply == cancel_reply::stalled;
 	int const cancelled = stalled ? 0 : tail ? 1 : count;
-	int const initial_pieces = tail ? count - 1 : prompt ? 397 : 0;
+	constexpr int prompt_pieces = 397;
+	int const initial_pieces = tail ? count - 1 : prompt ? prompt_pieces : 0;
 	sim::simulation sim{cfg};
 	sim::asio::io_context ios{sim, make_address_v4("50.0.0.1")};
 	lt::session_proxy zombie;
@@ -845,7 +847,7 @@ void test_cancel_timeout(int const count, cancel_reply const reply)
 		TEST_EQUAL(std::count_if(p->download_queue().begin(), p->download_queue().end()
 			, [](pending_block const& b) { return b.not_wanted; }), cancelled);
 		if (!prompt && !tail) return;
-		for (int i = tail ? 1 : 0; i < count; ++i) respond(piece_index_t(i), prompt && i >= 397);
+		for (int i = tail ? 1 : 0; i < count; ++i) respond(piece_index_t(i), prompt && i >= prompt_pieces);
 		peer.flush_send_buffer();
 	});
 
@@ -910,8 +912,170 @@ void test_cancel_timeout(int const count, cancel_reply const reply)
 	sim.run();
 }
 
+enum class timeout_case { mixed, partial, request_buffered, cancel_buffered, recent, pause, parole };
+
+void test_cancel_guard(timeout_case const mode)
+{
+	using namespace lt;
+	using namespace lt::aux;
+	using tc = timeout_case;
+	bool const mixed = mode == tc::mixed;
+	bool const pause = mode == tc::pause;
+	bool const pending = mode == tc::cancel_buffered;
+	bool const recent = mode == tc::recent;
+	int const count = mixed ? 2 : 1;
+
+	sim::default_config cfg;
+	sim::simulation sim{cfg};
+	sim::asio::io_context ios{sim, make_address_v4("50.0.0.1")};
+	session_proxy zombie;
+	session_params sp;
+	sp.settings = settings();
+	sp.settings.set_str(settings_pack::listen_interfaces, "50.0.0.1:6881");
+	sp.settings.set_int(settings_pack::request_timeout, 2);
+	sp.settings.set_int(settings_pack::peer_timeout, pause ? 5 : 120);
+	sp.settings.set_int(settings_pack::max_out_request_queue, count);
+	sp.disk_io_constructor = test_disk{};
+	auto ses = std::make_shared<lt::session>(sp, ios);
+	fake_peer peer(sim, "60.0.0.1");
+	auto params = create_test_torrent(0x4000, 6, lt::create_torrent::v1_only);
+	params.save_path = ".";
+	params.flags &= ~(torrent_flags::auto_managed | torrent_flags::paused);
+	auto const ih = params.ti->info_hash();
+	torrent_handle h;
+	bool disconnected = false;
+	bool snubbed = false;
+	bool finished = false;
+#ifndef TORRENT_DISABLE_LOGGING
+	int requests = 0;
+#endif
+	print_alerts(*ses, [&](lt::session&, lt::alert const* a) {
+		if (auto const* at = alert_cast<add_torrent_alert>(a))
+		{
+			h = at->handle;
+			peer.set_reserved_bits({0, 0, 0, 0, 0, 0x10, 0, 4});
+			peer.connect_to(ep("50.0.0.1", 6881), ih);
+			peer.send_have_all();
+		}
+		if (auto const* d = alert_cast<peer_disconnected_alert>(a))
+		{
+			disconnected = true;
+			TEST_CHECK(pause && d->error == errors::torrent_paused);
+		}
+		if (alert_cast<peer_snubbed_alert>(a)) snubbed = true;
+		if (alert_cast<piece_finished_alert>(a)) finished = true;
+		TEST_CHECK(!alert_cast<unwanted_block_alert>(a));
+#ifndef TORRENT_DISABLE_LOGGING
+		if (auto const* l = alert_cast<peer_log_alert>(a))
+		{
+			if (l->event_type == peer_log_alert::request) ++requests;
+			if (pause) TEST_CHECK(l->event_type != peer_log_alert::keepalive);
+		}
+#endif
+	});
+	ses->async_add_torrent(std::move(params));
+	auto connection = [&]() -> peer_connection* {
+		auto const tor = h.native_handle();
+		if (!tor || tor->num_peers() != 1) return nullptr;
+		return *tor->begin();
+	};
+	std::unique_ptr<cork> hold;
+	sim::timer request(sim, seconds(1), [&](error_code const&) {
+		auto* p = connection();
+		TEST_CHECK(p);
+		if (!p) return;
+		if (mode == tc::request_buffered) hold = std::make_unique<cork>(*p);
+		for (int i = 0; i < count; ++i)
+			TEST_CHECK(p->add_request(piece_block(piece_index_t(i), 0), peer_connection::time_critical));
+		p->send_block_requests();
+		peer.send_message(1);
+		peer.flush_send_buffer();
+	});
+	sim::timer cancel(sim, milliseconds(recent ? 3450 : 1250), [&](error_code const&) {
+		auto* p = connection();
+		TEST_CHECK(p);
+		if (!p) return;
+		TEST_EQUAL(int(p->download_queue().size()), count);
+		if (pending) hold = std::make_unique<cork>(*p);
+		p->cancel_request(piece_block(piece_index_t(0), 0), true);
+		if (pause) h.pause(torrent_handle::graceful_pause);
+		if (mode == tc::partial)
+		{
+			peer.send_partial_piece(0x4000, 512);
+			peer.flush_send_buffer();
+		}
+		if (mode == tc::parole)
+		{
+			p->max_out_request_queue(2);
+			p->peer_info_struct()->on_parole = true;
+			TEST_CHECK(p->add_request(piece_block(piece_index_t(1), 0), peer_connection::time_critical));
+			peer.send_message(0);
+			peer.flush_send_buffer();
+		}
+	});
+	sim::timer inspect(sim, milliseconds(recent ? 3650 : 4100), [&](error_code const&) {
+		auto* p = connection();
+		TEST_EQUAL(disconnected, pause);
+#ifndef TORRENT_DISABLE_LOGGING
+		TEST_EQUAL(requests, count);
+#endif
+		TEST_EQUAL(snubbed, !pause && !pending && !recent);
+		if (pause) { TEST_CHECK(!p); return; }
+		TEST_CHECK(p);
+		if (!p) return;
+		auto const& q = p->download_queue();
+		TEST_EQUAL(int(q.size()), count);
+		TEST_CHECK(!q.empty() && q.front().not_wanted);
+		if (mixed) TEST_CHECK(!q.empty() && !q.back().not_wanted);
+		TEST_EQUAL(p->outstanding_bytes(), count * 0x4000 - (mode == tc::partial ? 512 : 0));
+		if (mode == tc::parole)
+		{
+			TEST_CHECK(p->has_peer_choked());
+			TEST_EQUAL(p->request_queue().size(), 1);
+		}
+		if (hold)
+		{
+			TEST_CHECK(p->send_buffer_size() >= 17);
+			if (!q.empty()) TEST_EQUAL(q.front().send_buffer_offset == pending_block::not_in_buffer, pending);
+			hold.reset();
+		}
+		if (recent)
+		{
+			std::vector<char> payload(8 + 0x4000);
+			generate_block(payload.data() + 8, {piece_index_t(0), 0, 0x4000}, 0, 0x4000, 0);
+			peer.send_message(7, payload);
+			peer.flush_send_buffer();
+		}
+	});
+	sim::timer after_write(sim, milliseconds(4800), [&](error_code const&) {
+		if (!pending) return;
+		auto* p = connection();
+		TEST_CHECK(p && !p->download_queue().empty() && p->download_queue().front().not_wanted);
+	});
+	sim::timer stop(sim, milliseconds(pending ? 6900 : 4900), [&](error_code const&) {
+		if (pending)
+		{
+			auto* p = connection();
+			TEST_CHECK(p && !p->download_queue().empty() && !p->download_queue().front().not_wanted);
+			TEST_CHECK(!snubbed);
+		}
+		if (recent) TEST_CHECK(finished);
+		zombie = ses->abort();
+		peer.close();
+		ses.reset();
+	});
+	sim.run();
 }
 
+}
+
+TORRENT_TEST(fast_cancel_mixed) { test_cancel_guard(timeout_case::mixed); }
+TORRENT_TEST(fast_cancel_partial) { test_cancel_guard(timeout_case::partial); }
+TORRENT_TEST(fast_cancel_pending_request) { test_cancel_guard(timeout_case::request_buffered); }
+TORRENT_TEST(fast_cancel_pending_cancel) { test_cancel_guard(timeout_case::cancel_buffered); }
+TORRENT_TEST(fast_cancel_recent) { test_cancel_guard(timeout_case::recent); }
+TORRENT_TEST(fast_cancel_pause) { test_cancel_guard(timeout_case::pause); }
+TORRENT_TEST(fast_cancel_parole) { test_cancel_guard(timeout_case::parole); }
 TORRENT_TEST(fast_cancel_no_reply) { test_cancel_timeout(1, cancel_reply::none); }
 TORRENT_TEST(fast_cancel_tail) { test_cancel_timeout(17, cancel_reply::tail); }
 TORRENT_TEST(fast_stalled) { test_cancel_timeout(1, cancel_reply::stalled); }

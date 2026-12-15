@@ -267,6 +267,7 @@ namespace libtorrent::aux {
 		void on_error(error_code const& ec);
 
 		virtual connection_type type() const = 0;
+		virtual bool supports_fast() const { return false; }
 
 		enum channels
 		{
@@ -729,6 +730,7 @@ namespace libtorrent::aux {
 		virtual void write_not_interested() = 0;
 		virtual void write_request(peer_request const& r) = 0;
 		virtual void write_cancel(peer_request const& r) = 0;
+		void track_cancel() { m_cancel_bytes = send_buffer_size(); }
 		virtual void write_have(piece_index_t index) = 0;
 		virtual void write_dont_have(piece_index_t index) = 0;
 		virtual void write_keepalive() = 0;
@@ -937,6 +939,10 @@ namespace libtorrent::aux {
 		// for more information, see the blog post at:
 		// http://blog.libtorrent.org/2011/11/block-request-time-outs/
 		aux::relative_time m_requested;
+
+		// Bytes through the end of the latest FAST cancel, including earlier writes.
+		int m_cancel_bytes = 0;
+		time_point m_cancel_sent{};
 
 		// the time when this peer sent us a not_interested message
 		// the last time.

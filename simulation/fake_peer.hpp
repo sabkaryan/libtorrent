@@ -172,6 +172,13 @@ struct fake_peer
 		lt::aux::write_uint8(0, ptr);
 	}
 
+	void send_partial_piece(int const size, int const bytes)
+	{
+		std::vector<char> payload(8 + size);
+		send_message(7, payload);
+		m_send_buffer.resize(m_send_buffer.size() - (size - bytes));
+	}
+
 	void flush_send_buffer()
 	{
 		TORRENT_ASSERT(!m_writing);

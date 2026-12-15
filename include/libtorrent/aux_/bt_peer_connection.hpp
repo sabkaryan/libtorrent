@@ -101,6 +101,7 @@ namespace libtorrent::aux {
 		void switch_recv_crypto(std::shared_ptr<crypto_plugin> crypto);
 #endif
 
+		bool supports_fast() const override { return m_supports_fast; }
 		connection_type type() const override
 		{ return connection_type::bittorrent; }
 

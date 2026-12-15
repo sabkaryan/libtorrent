@@ -5279,6 +5279,7 @@ namespace {
 			&& now > m_requested.get(m_connect) + seconds(request_timeout()))
 		{
 			snub_peer();
+			if (is_disconnecting()) return;
 		}
 
 		// if we haven't sent something in too long, send a keep-alive
@@ -5353,6 +5354,7 @@ namespace {
 #endif
 
 			snub_peer();
+			if (is_disconnecting()) return;
 		}
 
 		fill_send_buffer();
@@ -5369,10 +5371,15 @@ namespace {
 		// Some FAST peers silently drop cancelled requests. Don't let these
 		// occupy the entire queue indefinitely or penalize the peer for
 		// failing to deliver blocks we no longer want.
-		if (t->has_picker() && m_receiving_block == piece_block::invalid
+		if (type() == connection_type::bittorrent && supports_fast()
+			&& !on_parole() && t->has_picker() && !m_download_queue.empty()
+			&& m_receiving_block == piece_block::invalid
 			&& std::all_of(m_download_queue.begin(), m_download_queue.end()
 				, [](pending_block const& b) { return b.not_wanted && !pending_block_in_buffer(b); }))
 		{
+			if (m_cancel_bytes > 0 || clock_type::now() < m_cancel_sent + seconds(request_timeout()))
+				return;
+
 			clear_download_queue();
 			check_graceful_pause();
 			if (is_disconnecting()) return;
@@ -6806,6 +6813,11 @@ namespace {
 		m_send_buffer.pop_front(int(bytes_transferred));
 
 		time_point const now = clock_type::now();
+		if (m_cancel_bytes > 0)
+		{
+			m_cancel_bytes = std::max(0, m_cancel_bytes - int(bytes_transferred));
+			if (m_cancel_bytes == 0) m_cancel_sent = now;
+		}
 
 		for (auto& block : m_download_queue)
 		{

@@ -2315,7 +2315,8 @@ namespace {
 		send_message(msg_cancel, counters::num_outgoing_cancel
 			, static_cast<int>(r.piece), r.start, r.length);
 
-		if (!m_supports_fast) incoming_reject_request(r);
+		if (m_supports_fast) track_cancel();
+		else incoming_reject_request(r);
 
 #ifndef TORRENT_DISABLE_EXTENSIONS
 		extension_notify(&peer_plugin::sent_cancel, r);
