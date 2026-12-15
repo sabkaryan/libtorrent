@@ -5366,6 +5366,22 @@ namespace {
 		auto t = m_torrent.lock();
 		TORRENT_ASSERT(t);
 
+		// Some FAST peers silently drop cancelled requests. Don't let these
+		// occupy the entire queue indefinitely or penalize the peer for
+		// failing to deliver blocks we no longer want.
+		if (t->has_picker() && m_receiving_block == piece_block::invalid
+			&& std::all_of(m_download_queue.begin(), m_download_queue.end()
+				, [](pending_block const& b) { return b.not_wanted && !pending_block_in_buffer(b); }))
+		{
+			clear_download_queue();
+			check_graceful_pause();
+			if (is_disconnecting()) return;
+			if (request_a_block(*t, *this))
+				m_counters.inc_stats_counter(counters::snubbed_piece_picks);
+			send_block_requests();
+			return;
+		}
+
 		if (!m_snubbed)
 		{
 			m_snubbed = true;
